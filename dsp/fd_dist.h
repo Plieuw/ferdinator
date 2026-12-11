@@ -5,6 +5,7 @@
 #pragma once
 
 #include "fd_dsp.h"
+#include "fd_drive.h"
 #include "fd_mackie.h"
 
 namespace fd
@@ -36,6 +37,9 @@ struct DistChain
 
   private:
     Smooth amt[kDistTypeCount];
+    BossSD1 sd1;       // DRIVE stage: Boss SD-1 clipping amp, component model
+    Tube12AX7 tube;    // TUBE stage: 12AX7 gain stage, component model
+    uint8_t driveLevel = 1, tubeLevel = 1;
     MackieGain mackie; // GAIN stage: Mackie 1202 preamp + GAIN amp, component model
     uint8_t gainLevel = 1;
     OnePole envFollow;

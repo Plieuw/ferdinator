@@ -5,7 +5,7 @@ namespace fd
 
 namespace
 {
-const char* const kDistNames[kDistTypeCount] = { "DRIVE", "MACKIE", "FOLD", "WARP", "FM", "CRUSH" };
+const char* const kDistNames[kDistTypeCount] = { "SD-1", "MACKIE", "FOLD", "TUBE", "FM", "CRUSH" };
 
 inline float floorf_(float x)
 {
@@ -46,6 +46,8 @@ float DistChain::process(float x)
         envFollow.setCutoff(120.0f);
         dcBlock.setCutoff(18.0f);
         mackie.init();
+        sd1.init();
+        tube.init();
         configured = true;
     }
 
@@ -66,11 +68,17 @@ float DistChain::process(float x)
     if (!any)
         return x;
 
-    // 1. Overdrive: smooth saturation, gentle level compensation.
+    // 1. Overdrive: Boss SD-1 clipping stage, component model.
     if (a[kOverdrive] > 0.0f)
     {
-        const float d = 1.0f + a[kOverdrive] * 5.0f;
-        x = softClip(x * d) * (1.0f - 0.15f * a[kOverdrive]);
+        if (level[kOverdrive])
+            driveLevel = level[kOverdrive] > kDistLevels ? kDistLevels : level[kOverdrive];
+        sd1.setLevel(driveLevel);
+        const float wet = sd1.process(x);
+        float mix = a[kOverdrive] * kDistLevels / driveLevel;
+        if (mix > 1.0f)
+            mix = 1.0f;
+        x += (wet - x) * mix;
     }
 
     // 2. Gain distortion: a driven Mackie 1202 channel (TRIM + GAIN), component model.
@@ -96,14 +104,17 @@ float DistChain::process(float x)
         x = 1.0f - 4.0f * absf(f - 0.5f);
     }
 
-    // 4. Waveshaping / warp: blend towards Chebyshev T3 (adds odd harmonics, stays bounded).
+    // 4. Tube: 12AX7 common-cathode stage, component model (load line table).
     if (a[kShape] > 0.0f)
     {
-        const float u = softClip(x);
-        const float t3 = 4.0f * u * u * u - 3.0f * u;
-        // Asymmetric warp: positive half pushed harder for a "bent" tone.
-        const float warp = u > 0.0f ? t3 : t3 * (1.0f - 0.4f * a[kShape]);
-        x = u + (warp - u) * a[kShape];
+        if (level[kShape])
+            tubeLevel = level[kShape] > kDistLevels ? kDistLevels : level[kShape];
+        tube.setLevel(tubeLevel);
+        const float wet = tube.process(x);
+        float mix = a[kShape] * kDistLevels / tubeLevel;
+        if (mix > 1.0f)
+            mix = 1.0f;
+        x += (wet - x) * mix;
     }
 
     // 5. FM distortion: the drum phase-modulates an internal sine carrier,

@@ -1,4 +1,4 @@
-# Hardware test build — Ferdinator 0.5b
+# Hardware test build — Ferdinator 0.6b
 
 For the **original Polyend Tracker (MK66)** only. This is a stripped base
 firmware: the Tracker application is gone, the device boots straight into the
@@ -13,7 +13,7 @@ That is your way back.
 
 ## Flashing
 
-1. Download `PolyendTracker_FERD_0.5b.ptf` (artifact `ferdinator-firmware` of
+1. Download `PolyendTracker_FERD_0.6b.ptf` (artifact `ferdinator-firmware` of
    the latest green **Build Ferdinator** run, inside a zip).
 2. Copy it to `/Firmware/`.
 3. On the Tracker: **Config > Firmware > Firmware update**, pick the file.
@@ -56,7 +56,7 @@ matrix of the selected instrument, as in the first objective:
 
 | Columns | 1–2 | 3–4 | 5–6 | 7–8 | 9–10 | 11–12 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| effect | DRIVE | MACKIE | FOLD | WARP | FM | CRUSH |
+| effect | SD-1 | MACKIE | FOLD | TUBE | FM | CRUSH |
 
 Row 1 (top) = subtle, row 4 (bottom) = maximum. Press the lit pad again to
 switch that effect off. The LEDs show each effect's level as a bar from the top.
@@ -80,7 +80,7 @@ screen buttons; the encoder changes the selected field.
 | :--- | :--- |
 | PATTERN | rhythm page: LENGTH HITS ROTATE EUCLID PROB SWING BARS BPM |
 | PARAMS | sound page: LEVEL TUNE DECAY TONE CHAR PAN VELOCITY ACCENT |
-| FX | press repeatedly: DISTORTION (DRIVE MACKIE FOLD WARP FM CRUSH, 0–4, same as the pads) → SHERMAN 1 → SHERMAN 2 |
+| FX | press repeatedly: DISTORTION (SD-1 MACKIE FOLD TUBE FM CRUSH, 0–4, same as the pads) → SHERMAN 1 → SHERMAN 2 |
 | VOL | step page: velocity, probability, accent and alt sound of the cursor step |
 | MASTER | BPM, MASTER LEVEL, VOLUME, BARS |
 | FILE | SYSTEM screen at the pattern slots |
@@ -144,7 +144,19 @@ FILE, PATTERN, PARAMS or screen button 8 returns.
   instrument (GATE) or every hit. Cutoff ceiling 6 kHz for now (CPU).
 - Patterns from 0.4b cannot be loaded (file version 2).
 
-## Known limitations of 0.5b
+## New in 0.6b
+
+- **SD-1** replaces DRIVE: the clipping stage of a Boss SD-1 Super
+  OverDrive as a component model (gain leg 4.7k + 47n, DRIVE 1M(A) with
+  51p, asymmetric 1SS133 diodes in the feedback loop: 2 one way, 1 the
+  other), solved per sample. TONE is fixed at a middle low-pass (assumed
+  value, not from a schematic).
+- **TUBE** replaces WARP: a 12AX7 common-cathode stage (B+ 250 V, Ra 100k,
+  Rk 1.5k bypassed, Koren triode model), load line solved at start-up.
+  Grid conduction is a simplified soft clamp.
+- Levels 1–4 are calibrated so a full-scale hit peaks around the dry level.
+
+## Known limitations of 0.6b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.
