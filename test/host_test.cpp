@@ -319,6 +319,70 @@ static void testSherman()
     CHECK(memcmp(ra.l.data(), rb.l.data(), ra.l.size() * 4) == 0, "sherman off still changes the sound");
 }
 
+// Minimal WAV reader for the demo (16-bit PCM, first channel).
+static bool readWav(const char* path, std::vector<int16_t>& out, uint32_t& rate)
+{
+    FILE* f = fopen(path, "rb");
+    if (!f)
+        return false;
+    std::vector<uint8_t> b;
+    uint8_t buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+        b.insert(b.end(), buf, buf + n);
+    fclose(f);
+    if (b.size() < 44 || memcmp(b.data(), "RIFF", 4) || memcmp(b.data() + 8, "WAVE", 4))
+        return false;
+    uint16_t ch = 1, bits = 16;
+    for (size_t p = 12; p + 8 <= b.size();)
+    {
+        uint32_t sz;
+        memcpy(&sz, &b[p + 4], 4);
+        if (!memcmp(&b[p], "fmt ", 4))
+        {
+            memcpy(&ch, &b[p + 10], 2);
+            memcpy(&rate, &b[p + 12], 4);
+            memcpy(&bits, &b[p + 22], 2);
+        }
+        else if (!memcmp(&b[p], "data", 4) && bits == 16)
+        {
+            const size_t frames = sz / (2 * ch);
+            out.resize(frames);
+            for (size_t i = 0; i < frames && p + 8 + i * 2 * ch + 1 < b.size(); i++)
+                memcpy(&out[i], &b[p + 8 + i * 2 * ch], 2);
+            return true;
+        }
+        p += 8 + sz + (sz & 1);
+    }
+    return false;
+}
+
+static void testSampleHats()
+{
+    // A synthetic "ROM": decaying noise, 0.3 s.
+    static int16_t rom[13235];
+    Noise n;
+    for (int i = 0; i < 13235; i++)
+        rom[i] = (int16_t)(n.next() * 30000.0f * expf(-i / 3000.0f));
+    TestEngine e;
+    e.init();
+    e.setSample(kRomOpenHat, rom, 13235, 1.0f);
+    e.setSample(kRomClosedHat, rom, 13235, 1.0f);
+    CHECK(e.hasSample(kRomOpenHat) && !e.hasSample(kRomRide), "sample slots");
+    e.trigger(kHat, 1.0f, true);
+    Render open = run(e, 6000);
+    CHECK(finite(open) && peakOf(open) > 0.1f && peakOf(open) <= 1.0f, "rom open hat peak %.3f", peakOf(open));
+    // Closed chokes open: a closed hit right after decays much faster.
+    e.pattern().tracks[kHat].params[kDecay] = 0.0f;
+    e.trigger(kHat, 1.0f, false);
+    run(e, 128);
+    Render after = run(e, 8000);
+    CHECK(peakOf(after, 6000) < 0.01f, "closed hat did not choke (%.4f)", peakOf(after, 6000));
+    // Empty slot -> synthesized cymbal still sounds.
+    e.trigger(kCymbal, 1.0f, false);
+    CHECK(peakOf(run(e, 4000)) > 0.05f, "synth cymbal fallback");
+}
+
 static void testPatternValidation()
 {
     Pattern p;
@@ -342,11 +406,28 @@ static void testPatternValidation()
     printf("sizeof(Pattern) = %u bytes\n", (unsigned)sizeof(Pattern));
 }
 
+static std::vector<int16_t> demoRom[kRomCount];
+
+static void loadDemoSamples(Engine& e)
+{
+    // Optional: test/samples/{ch,oh,ride,crash}.wav (not in the repo)
+    static const char* const names[kRomCount] = { "samples/ch.wav", "samples/oh.wav", "samples/ride.wav",
+                                                  "samples/crash.wav" };
+    for (int i = 0; i < kRomCount; i++)
+    {
+        uint32_t rate = 44100;
+        if (demoRom[i].empty() && !readWav(names[i], demoRom[i], rate))
+            continue;
+        e.setSample(i, demoRom[i].data(), (uint32_t)demoRom[i].size(), rate / kSampleRate);
+    }
+}
+
 static void demo()
 {
     // Eight bars: default groove, then the extra voices, then the distortion matrix.
     TestEngine e;
     e.init();
+    loadDemoSamples(e);
     Pattern& p = e.pattern();
     p.tracks[kClap].euclidOn = 1;
     p.tracks[kClap].euclidHits = 1;
@@ -391,6 +472,7 @@ static void demo()
     {
         TestEngine v;
         v.init();
+        loadDemoSamples(v);
         Render x;
         for (int alt = 0; alt < 2; alt++)
         {
@@ -413,6 +495,7 @@ int main()
     testTiming();
     testDeterminism();
     testSherman();
+    testSampleHats();
     testPatternValidation();
     demo();
     if (failures)

@@ -72,6 +72,36 @@ struct CongaVoice
     float process();
 };
 
+// TR-909 hats and cymbals are samples: 6-bit ROMs clocked by an oscillator
+// (TUNE on the cymbals changes that clock) and shaped by an analog VCA with
+// its own decay, closed hat choking the open one. The firmware loads real
+// 909 samples from the SD card into these slots; empty slots fall back to
+// the synthesized voices.
+enum SampleSlot : uint8_t
+{
+    kRomClosedHat = 0,
+    kRomOpenHat,
+    kRomRide,
+    kRomCrash,
+    kRomCount
+};
+
+struct SampleRom
+{
+    const int16_t* volatile data = nullptr;
+    volatile uint32_t length = 0; // 0 = empty slot
+    float rate = 1.0f;            // file rate / engine rate
+};
+
+struct SampleVoice
+{
+    const SampleRom* rom = nullptr;
+    float pos = 0.0f, inc = 1.0f, amp = 0.0f, coef = 1.0f, lp = 0.0f, aLp = 1.0f;
+    // tune: clock ratio; decay: VCA time to -60 dB; tone 0..1 (1 = open)
+    void start(const SampleRom* r, float tune, float decaySeconds, float tone);
+    float process();
+};
+
 struct Kit
 {
     void init();
@@ -90,6 +120,10 @@ struct Kit
     CongaVoice conga;
     bool congaOn = false;
     float gain[kInstrumentCount] = {};
+
+    SampleRom rom[kRomCount];
+    SampleVoice hatRom, cymRom;
+    bool hatFromRom = false, cymFromRom = false;
 };
 
 } // namespace fd

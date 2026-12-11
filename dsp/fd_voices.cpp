@@ -73,6 +73,9 @@ void defaultParams(int inst, float* p)
 // measured with test/host_test (defaults, accent 1).
 const float kOutGain[kInstrumentCount] = { 0.63f, 0.51f, 0.61f, 1.0f, 0.87f, 1.0f, 1.5f, 0.83f };
 
+// Samples arrive at about full scale.
+constexpr float kRomGain = 2.2f; // CAL: with the 909 samples, hats sit a little under the kick
+
 inline float accentOf(const TriggerInfo& t)
 {
     // Velocity drives the 909 accent bus; above ~0.5 it starts to open up.
@@ -99,6 +102,7 @@ void Kit::init()
     cym909_init(&cym, &metalCym, fs);
     cb909_init(&bell, &metalBell, fs);
     congaOn = false;
+    hatFromRom = cymFromRom = false;
 }
 
 void Kit::trigger(int inst, const TriggerInfo& t)
@@ -118,12 +122,27 @@ void Kit::trigger(int inst, const TriggerInfo& t)
         sd909_trigger(&sd, acc);
         break;
     case kHat:
-        hh909_set(&hh, p[kTune], p[kDecay], p[kTone], 1.0f);
-        if (t.alt)
-            hh909_trigger_open(&hh, acc);
+    {
+        const SampleRom& r = rom[t.alt ? kRomOpenHat : kRomClosedHat];
+        hatFromRom = r.length > 0;
+        if (hatFromRom)
+        {
+            // 909: one VCA, closed decay short, open decay on the knob; a new hit
+            // restarts the voice, so a closed hat chokes a ringing open hat.
+            const float decay = t.alt ? expMap(p[kDecay], 0.12f, 2.0f) : expMap(p[kDecay], 0.03f, 0.5f);
+            hatRom.start(&r, expMap(p[kTune], 0.8f, 1.25f), decay, p[kTone]);
+            gain[inst] = kRomGain * levelOf(t) * (0.75f + 0.25f * acc);
+        }
         else
-            hh909_trigger_closed(&hh, acc);
+        {
+            hh909_set(&hh, p[kTune], p[kDecay], p[kTone], 1.0f);
+            if (t.alt)
+                hh909_trigger_open(&hh, acc);
+            else
+                hh909_trigger_closed(&hh, acc);
+        }
         break;
+    }
     case kClap:
         clap909_set(&clap, p[kTone], p[kDecay], p[kSnap], 1.0f);
         clap909_trigger(&clap, acc);
@@ -140,12 +159,25 @@ void Kit::trigger(int inst, const TriggerInfo& t)
         break;
     }
     case kCymbal:
-        cym909_set(&cym, p[kTune], p[kDecay], p[kTone], 1.0f);
-        if (t.alt)
-            cym909_trigger_crash(&cym, acc);
+    {
+        const SampleRom& r = rom[t.alt ? kRomCrash : kRomRide];
+        cymFromRom = r.length > 0;
+        if (cymFromRom)
+        {
+            const float decay = t.alt ? expMap(p[kDecay], 0.4f, 4.0f) : expMap(p[kDecay], 0.3f, 3.0f);
+            cymRom.start(&r, expMap(p[kTune], 0.75f, 1.3f), decay, p[kTone]);
+            gain[inst] = kRomGain * levelOf(t) * (0.75f + 0.25f * acc);
+        }
         else
-            cym909_trigger_ride(&cym, acc);
+        {
+            cym909_set(&cym, p[kTune], p[kDecay], p[kTone], 1.0f);
+            if (t.alt)
+                cym909_trigger_crash(&cym, acc);
+            else
+                cym909_trigger_ride(&cym, acc);
+        }
         break;
+    }
     case kPerc:
         congaOn = t.alt;
         if (t.alt)
@@ -166,12 +198,16 @@ float Kit::process(int inst)
     case kKick: return bd909_tick(&bd) * gain[inst];
     case kSnare: return sd909_tick(&sd) * gain[inst];
     case kHat:
+        if (hatFromRom)
+            return hatRom.process() * gain[inst];
         metal_tick(&metalHat);
         return hh909_tick(&hh) * gain[inst];
     case kClap: return clap909_tick(&clap) * gain[inst];
     case kRim: return rs909_tick(&rim) * gain[inst];
     case kTom: return tom909_tick(&tom) * gain[inst];
     case kCymbal:
+        if (cymFromRom)
+            return cymRom.process() * gain[inst];
         metal_tick(&metalCym);
         return cym909_tick(&cym) * gain[inst];
     case kPerc:
@@ -181,6 +217,48 @@ float Kit::process(int inst)
         return cb909_tick(&bell) * gain[inst];
     }
     return 0.0f;
+}
+
+void SampleVoice::start(const SampleRom* r, float tune, float decaySeconds, float tone)
+{
+    rom = r;
+    pos = 0.0f;
+    inc = r->rate * tune;
+    amp = 1.0f;
+    coef = decayCoef(decaySeconds);
+    lp = 0.0f;
+    // TONE: open from the middle up (the sample as recorded); below the middle
+    // a one-pole low-pass closes from 18 kHz down to 3 kHz.
+    if (tone >= 0.5f)
+        aLp = 1.0f;
+    else
+    {
+        const float hz = expMap(tone * 2.0f, 3000.0f, 18000.0f);
+        aLp = 1.0f - exp2Approx(-kTwoPi * hz * kInvSampleRate * 1.44269504f);
+    }
+}
+
+float SampleVoice::process()
+{
+    if (rom == nullptr)
+        return 0.0f;
+    const int16_t* d = rom->data;
+    const uint32_t len = rom->length;
+    if (d == nullptr || amp < 0.00002f)
+        return 0.0f;
+    const uint32_t i = (uint32_t)pos;
+    if (i + 1 >= len)
+    {
+        amp = 0.0f;
+        return 0.0f;
+    }
+    const float frac = pos - (float)i;
+    const float x = ((float)d[i] + ((float)d[i + 1] - (float)d[i]) * frac) * (1.0f / 32768.0f);
+    pos += inc;
+    lp += aLp * (x - lp);
+    const float y = lp * amp;
+    amp *= coef;
+    return y;
 }
 
 void CongaVoice::trigger(const TriggerInfo& t)

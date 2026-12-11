@@ -977,8 +977,14 @@ void init(Platform* p)
     memset(ledCache, 0xFF, sizeof(ledCache));
 
     storage::loadSettings(settings);
-    if (storage::loadPattern(0, pat()))
-        say("SESSION RESTORED");
+    const bool restored = storage::loadPattern(0, pat());
+    const uint8_t samples = storage::loadKitSamples();
+    int n = 0;
+    for (int i = 0; i < fd::kRomCount; i++)
+        n += (samples >> i) & 1;
+    char msg[40];
+    snprintf(msg, sizeof(msg), "%s909 SAMPLES %d/4", restored ? "SESSION RESTORED  " : "", n);
+    say(msg);
 }
 
 float volume()
@@ -1267,7 +1273,21 @@ void onCardChange(bool inserted)
 {
     if (screen == kScreenSystem)
         openSystem();
-    say(inserted ? "SD CARD IN" : "SD CARD OUT");
+    if (inserted)
+    {
+        const uint8_t samples = storage::loadKitSamples();
+        int n = 0;
+        for (int i = 0; i < fd::kRomCount; i++)
+            n += (samples >> i) & 1;
+        char msg[32];
+        snprintf(msg, sizeof(msg), "SD IN  909 SAMPLES %d/4", n);
+        say(msg);
+    }
+    else
+    {
+        // The samples stay in memory; nothing to unload.
+        say("SD CARD OUT");
+    }
 }
 
 void setPowerOffProgress(int pct)

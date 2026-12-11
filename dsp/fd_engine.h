@@ -54,6 +54,11 @@ class Engine
     // Live hit from a pad (velocity 0..1). Thread-safe w.r.t. render().
     void trigger(int inst, float velocity, bool alt);
 
+    // Load a sample into a ROM slot (UI thread, any time). `data` must stay
+    // valid; rate = file sample rate / engine rate. length 0 empties the slot.
+    void setSample(int slot, const int16_t* data, uint32_t length, float rate);
+    bool hasSample(int slot) const { return slot >= 0 && slot < kRomCount && kit.rom[slot].length > 0; }
+
     void setMasterLevel(float v) { masterLevel = clampf(v, 0.0f, 1.0f); }
     float masterLevelValue() const { return masterLevel; }
 

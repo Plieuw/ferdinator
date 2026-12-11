@@ -35,6 +35,12 @@ bool slotExists(int slot);
 bool saveSettings(const Settings& s);
 bool loadSettings(Settings& s);
 
+// 909 hat/cymbal samples from /Ferdinator/909/*.wav, sorted into the ROM
+// slots by name: "crash", "ride", "oh"/"open" (open hat), "hh"/"ch"/"closed"/
+// "hat" (closed hat); the longest file wins per slot. 16- or 24-bit PCM, any
+// rate, first channel. Returns a bit mask of the slots that were loaded.
+uint8_t loadKitSamples();
+
 // Lists /Firmware/PolyendTrac*.ptf (what the bootloader accepts).
 int listFirmwares(char names[][kMaxNameLen], int max);
 } // namespace storage

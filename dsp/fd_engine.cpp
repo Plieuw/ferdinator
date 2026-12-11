@@ -53,6 +53,20 @@ void Engine::push(const Command& c)
     qHead = head + 1;
 }
 
+void Engine::setSample(int slot, const int16_t* data, uint32_t length, float rate)
+{
+    if (slot < 0 || slot >= kRomCount)
+        return;
+    SampleRom& r = kit.rom[slot];
+    // Empty first, so the audio thread never sees a new pointer with an old length.
+    r.length = 0;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    r.data = data;
+    r.rate = rate;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    r.length = data ? length : 0;
+}
+
 void Engine::play()
 {
     push({ kCmdPlay, 0, 0, 0 });
