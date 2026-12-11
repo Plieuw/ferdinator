@@ -1,64 +1,73 @@
 # Architecture
 
+Ferdinator is a **stripped base firmware**: the whole Polyend Tracker
+application is gone. What remains of the original firmware is Polyend's
+platform layer for the original Tracker (`platforms/mk66` in Tracker CE),
+linked unchanged:
+
+- boot, clocks, external SDRAM, power button and sleep
+- SGTL5000 codec and the I2S audio interrupt
+- buttons, pads, pad LEDs, encoder (I2C)
+- SD card (FatFs), USB
+- FT812 display driver
+- `runBootloader()`: hand-off to the separate bootloader chip (firmware switch)
+
+The platform talks to "the application" through `core/include/Tracker.h` and
+a few input callbacks. Ferdinator implements that contract itself
+(`firmware/base/src/app.cpp`) instead of linking CE's 900 KB Tracker app.
+
 ```
-dsp/                      platform-independent drum machine (C++20, no heap)
-  fd_dsp.*                sine table (compile-time, in flash), SVF, one-pole, noise, soft clip
-  fd_voices.*             8 synthesized voices, 6 uniform parameters each
-  fd_dist.*               per-instrument 6-stage distortion chain
-  fd_pattern.*            pattern model: 1-8 bars, Euclid + manual steps, p-locks
-  fd_engine.*             sequencer + voices + chains + mixer, render() per block
-test/                     host tests (make -C test) + demo WAVs, ARM compile check
+dsp/                        drum machine core (C++20, no heap, host-testable)
 firmware/
-  ce.lock                 pinned Polyend Tracker CE commit
-  patches/*.patch         the only changes to CE files (3 small hooks)
-  overlay/                new files dropped into the CE tree
-    core/AudioEngine/AudioFerdinator.*      audio-graph node + engine instance
-    core/interface/ferdinator/*             the screen, pads, buttons, controls
-tools/build_firmware.sh   CE checkout + patches + overlay + dsp -> .ptf
+  ce.lock                   pinned Tracker CE commit (platform layer + contract headers)
+  base/makefile             builds the application as libTracker.a
+  base/src/
+    app.cpp                 Tracker contract, input callbacks, power-off
+    AudioFerdinator.*       I2S callback -> engine.render() -> int16, DSP load meter
+    gfx.*  display.h        minimal FT812 renderer (raw display list, ROM fonts)
+    ui.*  input.h           drum screen, system screen, pads/LEDs
+    storage.*               /Ferdinator/*.fdp patterns, settings, /Firmware listing
+test/                       host tests + demo WAVs, Cortex-M4F compile check
+tools/build_firmware.sh     CE checkout -> app lib -> CE platform link -> .ptf
 ```
 
-## Why an overlay instead of a fork
+Copied from CE at build time (not stored here): `core/include/*` (contract
+headers) and `core/libs/FT812/{FT812,DisplayList}.*` (display-list helper).
 
-The CE tree is ~100 MB and moves fast. Keeping only our files plus three tiny
-patches makes it obvious what Ferdinator changes, keeps CE code out of this
-repository, and makes moving to a newer CE commit a one-line change in
-`firmware/ce.lock` (plus re-checking the patches).
+## Size (GCC 13 local link; CI uses GCC 10.3)
 
-## Hooks into Tracker CE
+| Region | Ferdinator base | Full CE Tracker |
+| :--- | ---: | ---: |
+| FLASH | ~136 KB (13 %) | ~940 KB (90 %) |
+| internal RAM | ~70 KB (27 %) | ~183 KB (70 %) |
+| SDRAM | ~36 KB | ~15.3 MB |
 
-1. `mtAudioEngine.cpp` — `ferdinatorAudioInit()` connects the drum engine to
-   final-mixer input 6 (`kNesEmulatorSound`, unused since the NES emulator was
-   removed) and sets its gain to 1.
-2. `modulesBase.cpp` — `InputProcessor::processButtonsInput()` first offers
-   every button event to `cFerdinator::handleGlobalButton()` (SHIFT + PERFORMANCE).
-3. `interface.h` — two read-only accessors for that hook.
+## Firmware switching
+
+Three ways back to any firmware, none of which depend on Ferdinator working
+perfectly:
+
+1. **SYSTEM screen** (CONFIG button): lists `/Firmware/PolyendTrac*.ptf`;
+   INSERT twice writes `/Firmware/_fwinfo` and starts the bootloader, exactly
+   like the Tracker's own *Config > Firmware update* (same platform code).
+2. **Recovery pinhole** on the bottom: the bootloader runs on its own
+   microcontroller and flashes the `.ptf` in `/Firmware/`. Ferdinator never
+   touches it.
+3. Any firmware flashed this way can flash Ferdinator again.
 
 ## Real-time rules
 
-- `render()` runs in the audio interrupt every 128 samples (2.9 ms).
-- No allocation, no locks, no file access in the audio path.
-- UI → audio: single-byte/float stores into the pattern, plus a 32-entry
-  single-producer queue for pad hits and transport.
-- Sequencer timing is counted in samples inside `render()`; the display only
-  reads status, so screen redraws cannot move a hit.
-- When nothing plays, `AudioFerdinator::update()` returns without allocating
-  blocks: zero CPU and the mixer treats the input as silence.
+- The platform's I2S interrupt calls `updateAudioBuffers()` for 128 samples
+  (2.9 ms); `render()` runs there. No allocation, locks or SD access.
+- UI -> audio: single-byte/float stores into the pattern plus a lock-free
+  queue for pad hits and transport.
+- Sequencer timing is counted in samples; drawing cannot move a hit.
+- Audio callbacks can arrive before `init()`; they output silence until the
+  engine is ready.
 
-## Memory (original Tracker)
+## Storage
 
-| What | Where | Size |
-| :--- | :--- | ---: |
-| `ferdEngine` (voice + chain state) | internal SRAM `.bss` | ~1.9 KB |
-| `ferdPattern` | external SDRAM (`__NOINIT(EXTERNAL_RAM)`) | ~9.6 KB |
-| sine table | flash (`constexpr`) | 4 KB |
-| code | flash | ~20 KB |
-
-`AudioMemory(70)` is unchanged: raising it overflows the SRAM_L region on the
-MK66 link. The node needs 2 blocks per update and skips a block when none are
-free.
-
-## CPU
-
-`AudioFerdinator` measures its own cycles with the DWT counter and shows the
-load in the panel header (`DSP %`). Budget per block at 180 MHz: ~522k cycles.
-Real numbers must come from the hardware test.
+`/Ferdinator/pattern_1..8.fdp`, `session.fdp` (saved at power-off and before
+flashing, loaded at boot), `settings.bin`. Raw `fd::Pattern` + FNV-1a
+checksum; written to a `.tmp` file and renamed, and every load is validated
+into a staging buffer first, so a bad file is never loaded half.

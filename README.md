@@ -94,21 +94,23 @@ All implementation decisions must be checked against the actual CE source tree a
 
 ---
 
-## Status: first test build (0.1b)
+## Status: stripped base firmware (0.2b)
 
-The first milestone is implemented and builds in CI; **nothing has run on a
-Tracker yet**.
+The Tracker application is removed: Ferdinator runs as its own firmware on
+Polyend's unchanged low-level layer for the original Tracker (boot, audio,
+pads, SD card, display, bootloader). It boots straight into the drum machine
+and has a **firmware switcher** (CONFIG → SYSTEM screen) to flash any `.ptf`
+from `/Firmware/`; the recovery pinhole keeps working as always.
+**Nothing has run on a Tracker yet.**
 
-- `dsp/` — eight synthesized voices (kick, snare, hi-hat in focus; clap, rim,
-  toms, cymbal, perc as first versions), a six-stage distortion chain per
-  instrument, the 1–8 bar Euclidean + manual sequencer with probability,
-  velocity, accent, swing and p-locks. Host tests: `make -C test`.
-- `firmware/` — integration into Tracker CE as an extra screen (SHIFT +
-  PERFORMANCE) with a circular sequencer view, pad mapping and the distortion
-  matrix on the right-hand pads.
-- Build: `tools/build_firmware.sh` (GNU Arm GCC 10.3), or download the `.ptf`
+- `dsp/` — eight synthesized voices, six-stage distortion chain per
+  instrument, 1–8 bar Euclidean + manual sequencer (probability, velocity,
+  accent, swing, p-locks). Host tests: `make -C test`.
+- `firmware/base/` — the application: drum screen with the circular view,
+  pad map and distortion matrix; SYSTEM screen with volume, 8 pattern slots
+  on the SD card, session save at power-off, firmware switcher.
+- Build: `tools/build_firmware.sh` (GNU Arm GCC 10.3) or download the `.ptf`
   from the **Build Ferdinator** GitHub Actions run.
 
-See [`docs/hardware-test.md`](docs/hardware-test.md) for flashing, controls,
-the test checklist and known limitations, and
-[`docs/architecture.md`](docs/architecture.md) for how it fits into CE.
+See [`docs/hardware-test.md`](docs/hardware-test.md) (flashing, going back,
+controls, checklist) and [`docs/architecture.md`](docs/architecture.md).
