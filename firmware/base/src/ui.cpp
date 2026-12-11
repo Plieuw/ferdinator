@@ -1,19 +1,24 @@
-// Ferdinator base firmware — UI.
+// Ferdinator base firmware — UI. The Tracker's own buttons keep their meaning:
 //
-// DRUM screen (default)
-//   Pads (row 1 = top):
-//     rows 1-2, cols 1-4  instruments: hit + select; SHIFT + pad = alternate sound
-//     rows 3-4, cols 1-4  pattern length 1-8 bars
-//     cols 5-6            HITS -/+, ROTATE -/+, LENGTH -/+, MUTE / EUCLID
-//     cols 7-12           distortion matrix of the selected instrument
-//                         (DRIVE GAIN FOLD WARP FM CRUSH; bottom row subtle .. top max)
-//   PLAY play/stop, REC live record, UP/DOWN field, SHIFT+UP/DOWN instrument,
-//   LEFT/RIGHT step (SHIFT: bar), encoder edits (SHIFT: p-lock on sound fields),
-//   INSERT step on/off, SHIFT+INSERT accent, COPY alt sound, DELETE clear step,
-//   screen buttons: LEVEL TUNE DECAY TONE CHAR PAN HITS BPM
+//   PATTERN  rhythm page: LENGTH HITS ROTATE EUCLID PROB SWING BARS BPM
+//   PARAMS   sound page:  LEVEL TUNE DECAY TONE CHAR PAN VELOCITY ACCENT
+//   FX       effect page: DRIVE GAIN FOLD WARP FM CRUSH (0-4)
+//   VOL      step page:   velocity, probability, accent, alt of the cursor step
+//   MASTER   master page: BPM, MASTER LEVEL, VOLUME, BARS
+//   FILE     SYSTEM screen at the pattern slots;  CONFIG  SYSTEM screen
+//   PERFORMANCE  mute mode on/off (instrument pads mute instead of play)
+//   INSTR    next instrument (SHIFT: previous); UP/DOWN also change instrument
+//   NOTE     alternate sound (open hat, high tom, crash, conga) on the cursor step
+//   screen buttons 1-8: the eight fields of the page; encoder edits the field
+//   SHIFT + encoder on a sound field: p-lock on the cursor step
+//   LEFT/RIGHT step cursor (SHIFT: a bar)
+//   INSERT step on/off (SHIFT: accent)   DELETE clear step
+//   COPY copy the track's steps (SHIFT+COPY paste)
+//   PLAY play/stop   REC live record
 //
-// SYSTEM screen (CONFIG button; PATTERN or CONFIG again returns)
-//   volume, pattern slots save/load/new, firmware switcher.
+// Pads (row 1 = top): rows 1-2 cols 1-4 instruments (SHIFT: alt sound);
+// rows 3-4 cols 1-4 bars 1-8; cols 5-6 HITS-/+ ROTATE-/+ LENGTH-/+ MUTE/EUCLID;
+// cols 7-12 distortion matrix (bottom row subtle .. top row maximum).
 #include "ui.h"
 
 #include "AudioFerdinator.h"
@@ -70,10 +75,37 @@ enum Field : uint8_t
     kFieldBars,
     kFieldBpm,
     kFieldMaster,
+    kFieldVolume,
+    kFieldDist0, // + distortion type
+    kFieldStepVel = kFieldDist0 + 6, // fd::kDistTypeCount distortion fields
+    kFieldStepProb,
+    kFieldStepAccent,
+    kFieldStepAlt,
+    kFieldNone,
     kFieldCount
 };
-const uint8_t kQuickFields[8] = { kFieldLevel, kFieldTune, kFieldDecay, kFieldTone,
-                                  kFieldSnap,  kFieldPan,  kFieldHits,  kFieldBpm };
+
+static_assert(fd::kDistTypeCount == 6, "kFieldStepVel assumes six distortion fields");
+
+enum Page : uint8_t
+{
+    kPagePattern,
+    kPageParams,
+    kPageFx,
+    kPageStep,
+    kPageMaster,
+    kPageCount
+};
+const char* const kPageNames[kPageCount] = { "PATTERN", "PARAMS", "FX", "STEP", "MASTER" };
+const uint8_t kPageFields[kPageCount][8] = {
+    { kFieldLength, kFieldHits, kFieldRotate, kFieldEuclid, kFieldProb, kFieldSwing, kFieldBars, kFieldBpm },
+    { kFieldLevel, kFieldTune, kFieldDecay, kFieldTone, kFieldSnap, kFieldPan, kFieldVelocity, kFieldAccent },
+    { kFieldDist0, kFieldDist0 + 1, kFieldDist0 + 2, kFieldDist0 + 3, kFieldDist0 + 4, kFieldDist0 + 5,
+      kFieldNone, kFieldNone },
+    { kFieldStepVel, kFieldStepProb, kFieldStepAccent, kFieldStepAlt, kFieldNone, kFieldNone, kFieldNone,
+      kFieldNone },
+    { kFieldBpm, kFieldMaster, kFieldVolume, kFieldBars, kFieldNone, kFieldNone, kFieldNone, kFieldNone },
+};
 
 enum Screen : uint8_t
 {
@@ -98,7 +130,11 @@ Leds* leds = nullptr;
 
 Screen screen = kScreenDrum;
 uint8_t selected = fd::kKick;
-uint8_t field = kFieldTune;
+uint8_t page = kPagePattern;
+uint8_t slot = 1; // selected field of the page (0..7)
+bool muteMode = false;
+fd::Step clipboard[fd::kMaxSteps];
+uint8_t clipboardLength = 0;
 int16_t cursor = 0;
 bool shift = false;
 bool rec = false;
@@ -135,6 +171,11 @@ fd::Pattern& pat()
 fd::Track& track()
 {
     return pat().tracks[selected];
+}
+
+uint8_t curField()
+{
+    return kPageFields[page][slot];
 }
 
 void say(const char* text)
@@ -198,7 +239,54 @@ void fieldText(int f, char* name, char* value, float* bar, bool* locked)
         snprintf(value, 16, "%d", (int)(ferdEngine.masterLevelValue() * 100.0f + 0.5f));
         *bar = ferdEngine.masterLevelValue();
         break;
-    default: snprintf(name, 16, "?"); break;
+    case kFieldVolume:
+        snprintf(name, 16, "VOLUME");
+        snprintf(value, 16, "%d", settings.volume);
+        *bar = settings.volume / 100.0f;
+        break;
+    case kFieldStepVel:
+    {
+        const uint8_t v = tr.steps[cursor].velocity;
+        snprintf(name, 16, "STEP VELO");
+        if (v == fd::kUseTrack)
+            snprintf(value, 16, "TRACK");
+        else
+            snprintf(value, 16, "%d", v);
+        break;
+    }
+    case kFieldStepProb:
+    {
+        const uint8_t v = tr.steps[cursor].probability;
+        snprintf(name, 16, "STEP PROB");
+        if (v == fd::kUseTrack)
+            snprintf(value, 16, "TRACK");
+        else
+            snprintf(value, 16, "%d%%", v);
+        break;
+    }
+    case kFieldStepAccent:
+        snprintf(name, 16, "ACCENT");
+        snprintf(value, 16, (tr.steps[cursor].flags & fd::kStepAccent) ? "ON" : "OFF");
+        break;
+    case kFieldStepAlt:
+        snprintf(name, 16, "ALT SOUND");
+        snprintf(value, 16, (tr.steps[cursor].flags & fd::kStepAlt) ? "ON" : "OFF");
+        break;
+    case kFieldNone: name[0] = 0; break;
+    default:
+        if (f >= kFieldDist0 && f < (int)kFieldDist0 + (int)fd::kDistTypeCount)
+        {
+            const int d = f - kFieldDist0;
+            snprintf(name, 16, "%s", fd::distName(d));
+            if (tr.dist[d])
+                snprintf(value, 16, "%d", tr.dist[d]);
+            else
+                snprintf(value, 16, "OFF");
+            *bar = tr.dist[d] / (float)fd::kDistLevels;
+        }
+        else
+            snprintf(name, 16, "?");
+        break;
     }
 }
 
@@ -350,30 +438,36 @@ void drawPanel()
     gfx::color(kText);
     gfx::text(x0 + 4, 66, gfx::kSmall, gfx::kCenterY, buf);
 
-    const int16_t top = 78, rowH = 17;
-    for (int f = 0; f < kFieldCount; f++)
+    gfx::color(muteMode ? kAccent : kEuclid);
+    gfx::text(x0 + 4, 90, gfx::kMedium, gfx::kCenterY, muteMode ? "MUTE MODE" : kPageNames[page]);
+
+    const int16_t top = 106, rowH = 26;
+    for (int i = 0; i < 8; i++)
     {
+        const int f = kPageFields[page][i];
+        if (f == kFieldNone)
+            continue;
         char name[16], value[16];
         float bar;
         bool locked;
         fieldText(f, name, value, &bar, &locked);
-        const int16_t y = (int16_t)(top + f * rowH);
-        if (f == field)
+        const int16_t y = (int16_t)(top + i * rowH);
+        if (i == slot)
         {
             gfx::color(shift && f < fd::kParamCount ? 0x103A18 : kHighlight);
-            gfx::rect(x0, y, x1, (int16_t)(y + rowH - 1));
+            gfx::rect(x0, y, x1, (int16_t)(y + rowH - 2));
         }
         if (bar >= 0.0f)
         {
             gfx::color(locked ? kGreen : 0x5A4020);
-            gfx::rect(x0 + 110, (int16_t)(y + 5), (int16_t)(x0 + 110 + bar * 120.0f), (int16_t)(y + rowH - 6));
+            gfx::rect(x0 + 130, (int16_t)(y + 8), (int16_t)(x0 + 130 + bar * 110.0f), (int16_t)(y + rowH - 10));
         }
-        gfx::color(f == field ? kWhite : kText);
-        gfx::text(x0 + 4, (int16_t)(y + rowH / 2), gfx::kSmall, gfx::kCenterY, name);
-        gfx::text(x1 - 4, (int16_t)(y + rowH / 2), gfx::kSmall, gfx::kCenterY | gfx::kRight, value);
+        gfx::color(i == slot ? kWhite : kText);
+        gfx::text(x0 + 4, (int16_t)(y + rowH / 2), gfx::kMedium, gfx::kCenterY, name);
+        gfx::text(x1 - 4, (int16_t)(y + rowH / 2), gfx::kMedium, gfx::kCenterY | gfx::kRight, value);
     }
 
-    const int16_t my = (int16_t)(top + kFieldCount * rowH + 6);
+    const int16_t my = (int16_t)(top + 8 * rowH + 4);
     const int16_t cellW = (x1 - x0 - 8) / fd::kDistTypeCount;
     for (int d = 0; d < fd::kDistTypeCount; d++)
     {
@@ -404,9 +498,9 @@ void drawDrum()
         char value[16];
         float bar;
         bool locked;
-        fieldText(kQuickFields[i], labels[i], value, &bar, &locked);
+        fieldText(kPageFields[page][i], labels[i], value, &bar, &locked);
         ptrs[i] = labels[i];
-        if (kQuickFields[i] == field)
+        if (i == slot)
             hl = i;
     }
     drawBottomLabels(ptrs, hl);
@@ -566,6 +660,40 @@ void editField(int f, int delta)
         break;
     case kFieldBpm: ferdEngine.setBpm(ferdEngine.bpm() + (float)delta); break;
     case kFieldMaster: ferdEngine.setMasterLevel(ferdEngine.masterLevelValue() + delta * 0.01f); break;
+    case kFieldVolume:
+        settings.volume = (uint8_t)clampi(settings.volume + delta, 0, 100);
+        applyVolume();
+        break;
+    case kFieldStepVel:
+    {
+        fd::Step& s = t.steps[cursor];
+        const int v = s.velocity == fd::kUseTrack ? t.velocity : s.velocity;
+        s.velocity = (uint8_t)clampi(v + delta, 1, 127);
+        break;
+    }
+    case kFieldStepProb:
+    {
+        fd::Step& s = t.steps[cursor];
+        const int v = s.probability == fd::kUseTrack ? t.probability : s.probability;
+        s.probability = (uint8_t)clampi(v + delta, 0, 100);
+        break;
+    }
+    case kFieldStepAccent:
+        if (delta > 0)
+            t.steps[cursor].flags |= fd::kStepAccent;
+        else
+            t.steps[cursor].flags &= (uint8_t)~fd::kStepAccent;
+        break;
+    case kFieldStepAlt:
+        if (delta > 0)
+            t.steps[cursor].flags |= fd::kStepAlt;
+        else
+            t.steps[cursor].flags &= (uint8_t)~fd::kStepAlt;
+        break;
+    default:
+        if (f >= kFieldDist0 && f < (int)kFieldDist0 + (int)fd::kDistTypeCount)
+            t.dist[f - kFieldDist0] = (uint8_t)clampi(t.dist[f - kFieldDist0] + (delta > 0 ? 1 : -1), 0, fd::kDistLevels);
+        break;
     }
 }
 
@@ -758,8 +886,10 @@ void onButton(uint8_t b, uint8_t state)
         switch (b)
         {
         case btn::kConfig:
-        case btn::kPattern:
+        case btn::kFile:
         case 7: screen = kScreenDrum; break;
+        case btn::kPattern: screen = kScreenDrum; page = kPagePattern; slot = 0; break;
+        case btn::kParams: screen = kScreenDrum; page = kPageParams; slot = 1; break;
         case btn::kUp: sysItem = (uint8_t)clampi(sysItem - 1, 0, sysItemCount() - 1); confirmItem = -1; break;
         case btn::kDown: sysItem = (uint8_t)clampi(sysItem + 1, 0, sysItemCount() - 1); confirmItem = -1; break;
         case btn::kInsert: systemAction(); break;
@@ -770,22 +900,27 @@ void onButton(uint8_t b, uint8_t state)
 
     switch (b)
     {
+    case btn::kPattern: page = kPagePattern; slot = 0; break;
+    case btn::kParams: page = kPageParams; slot = 1; break;
+    case btn::kFx: page = kPageFx; slot = 0; break;
+    case btn::kVol: page = kPageStep; slot = 0; break;
+    case btn::kMaster: page = kPageMaster; slot = 0; break;
     case btn::kConfig: openSystem(); break;
+    case btn::kFile:
+        openSystem();
+        sysItem = kSysSlot;
+        break;
+    case btn::kPerformance:
+        muteMode = !muteMode;
+        say(muteMode ? "MUTE MODE: PADS MUTE" : "MUTE MODE OFF");
+        break;
+    case btn::kInstr: selectInstrument((selected + (shift ? fd::kInstrumentCount - 1 : 1)) % fd::kInstrumentCount); break;
+    case btn::kUp: selectInstrument(selected - 1); break;
+    case btn::kDown: selectInstrument(selected + 1); break;
+    case btn::kNote: track().steps[cursor].flags ^= fd::kStepAlt; break;
     case btn::kRec:
         rec = !rec;
         say(rec ? "REC ON" : "REC OFF");
-        break;
-    case btn::kUp:
-        if (shift)
-            selectInstrument(selected - 1);
-        else
-            field = (uint8_t)((field + kFieldCount - 1) % kFieldCount);
-        break;
-    case btn::kDown:
-        if (shift)
-            selectInstrument(selected + 1);
-        else
-            field = (uint8_t)((field + 1) % kFieldCount);
         break;
     case btn::kLeft:
     case btn::kRight:
@@ -801,14 +936,40 @@ void onButton(uint8_t b, uint8_t state)
         else
             toggleStep();
         break;
-    case btn::kCopy: track().steps[cursor].flags ^= fd::kStepAlt; break;
     case btn::kDelete:
         clearStep();
         say("STEP CLEARED");
         break;
+    case btn::kCopy:
+        if (shift)
+        {
+            if (clipboardLength == 0)
+            {
+                say("NOTHING COPIED");
+                break;
+            }
+            fd::Track& t = track();
+            memcpy(t.steps, clipboard, sizeof(clipboard));
+            t.length = clipboardLength;
+            if (cursor >= t.length)
+                cursor = 0;
+            say("STEPS PASTED");
+        }
+        else
+        {
+            memcpy(clipboard, track().steps, sizeof(clipboard));
+            clipboardLength = track().length;
+            say("STEPS COPIED");
+        }
+        break;
+    case btn::kSong:
+    case btn::kSampleLoad:
+    case btn::kSamplePlay:
+    case btn::kSampleEdit:
+    case btn::kSampleRec: say("NOT USED IN FERDINATOR"); break;
     default:
-        if (b < 8)
-            field = kQuickFields[b];
+        if (b < 8 && kPageFields[page][b] != kFieldNone)
+            slot = b;
         break;
     }
 }
@@ -825,6 +986,11 @@ void onPad(uint8_t pad, bool pressed)
         // The original Tracker's pads are not velocity sensitive: use the track velocity.
         const int inst = row * 4 + col;
         fd::Track& t = pat().tracks[inst];
+        if (muteMode)
+        {
+            t.mute = !t.mute;
+            return;
+        }
         ferdEngine.trigger(inst, t.velocity * (1.0f / 127.0f), shift);
         if (rec && ferdEngine.status().playing)
         {
@@ -890,10 +1056,13 @@ void onEncoder(int16_t delta)
         }
         return;
     }
-    if (shift && field < fd::kParamCount)
-        editLock(field, delta);
+    const uint8_t f = curField();
+    if (f == kFieldNone)
+        return;
+    if (shift && f < fd::kParamCount)
+        editLock(f, delta);
     else
-        editField(field, delta);
+        editField(f, delta);
 }
 
 void onCardChange(bool inserted)

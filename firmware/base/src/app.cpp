@@ -46,9 +46,11 @@ class FerdApp : public Tracker
 
         ferdAudioInit();
 
+        // Signal path I2S -> DAC -> headphone/line out, without the codec's DSP.
+        // (setHeadphoneSource(kAudioOutput) would route the DAC through the
+        // DSP block, which is off unless enabled: that gave silence in 0.2b.)
         Sgtl5000* codec = platform->getCodecAudio();
-        codec->setHeadphoneSource(Sgtl5000::HeadphoneSource::kAudioOutput);
-        codec->setHeadphoneMuted(false);
+        codec->enableHardwareProcessor(false);
 
         ui::init(platform);
         codec->setMasterVolume(ui::volume());

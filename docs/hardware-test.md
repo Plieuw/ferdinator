@@ -1,4 +1,4 @@
-# Hardware test build — Ferdinator 0.2b
+# Hardware test build — Ferdinator 0.3b
 
 For the **original Polyend Tracker (MK66)** only. This is a stripped base
 firmware: the Tracker application is gone, the device boots straight into the
@@ -13,7 +13,7 @@ That is your way back.
 
 ## Flashing
 
-1. Download `PolyendTracker_FERD_0.2b.ptf` (artifact `ferdinator-firmware` of
+1. Download `PolyendTracker_FERD_0.3b.ptf` (artifact `ferdinator-firmware` of
    the latest green **Build Ferdinator** run, inside a zip).
 2. Copy it to `/Firmware/`.
 3. On the Tracker: **Config > Firmware > Firmware update**, pick the file.
@@ -43,25 +43,34 @@ Pads (row 1 = top):
 The pads are not velocity sensitive on the original Tracker; a pad hit uses
 the track's VELOCITY.
 
+The Tracker's buttons keep their meaning. Each page puts its fields on the 8
+screen buttons; the encoder changes the selected field.
+
 | Button | Function |
 | :--- | :--- |
-| PLAY | play / stop |
-| REC | live recording of pad hits |
-| UP / DOWN | field; SHIFT: instrument |
+| PATTERN | rhythm page: LENGTH HITS ROTATE EUCLID PROB SWING BARS BPM |
+| PARAMS | sound page: LEVEL TUNE DECAY TONE CHAR PAN VELOCITY ACCENT |
+| FX | effect page: DRIVE GAIN FOLD WARP FM CRUSH (0–4, same as the pad matrix) |
+| VOL | step page: velocity, probability, accent and alt sound of the cursor step |
+| MASTER | BPM, MASTER LEVEL, VOLUME, BARS |
+| FILE | SYSTEM screen at the pattern slots |
+| CONFIG | SYSTEM screen (volume, slots, firmware switch) |
+| PERFORMANCE | mute mode on/off: instrument pads mute/unmute instead of playing |
+| INSTR / UP / DOWN | next / previous instrument (SHIFT+INSTR = previous) |
+| NOTE | alternate sound on the cursor step |
 | LEFT / RIGHT | step cursor; SHIFT: jump a bar |
-| encoder | edit field; SHIFT on LEVEL…PAN: p-lock on the cursor step |
 | INSERT | step on/off; SHIFT: accent |
-| COPY | alternate sound on the step |
 | DELETE | clear step |
-| screen buttons 1–8 | LEVEL TUNE DECAY TONE (character) PAN HITS BPM |
-| CONFIG | SYSTEM screen |
+| COPY / SHIFT+COPY | copy / paste the selected track's steps |
+| PLAY / REC | play-stop / live recording |
+| SHIFT + encoder | on a sound field: p-lock on the cursor step |
 | power, hold 1.5 s | save session and switch off |
 
 ## SYSTEM screen
 
 VOLUME (encoder), PATTERN SLOT 1–8 (encoder), SAVE / LOAD (INSERT), NEW
-PATTERN (INSERT twice), the firmware list. CONFIG, PATTERN or screen button 8
-returns.
+PATTERN (INSERT twice), the firmware list (UP/DOWN, INSERT twice). CONFIG,
+FILE, PATTERN, PARAMS or screen button 8 returns.
 
 ## What to test and report
 
@@ -74,7 +83,13 @@ returns.
 7. **Firmware switch** from the SYSTEM screen to your original firmware, and
    back to Ferdinator.
 
-## Known limitations of 0.2b
+## Fixed in 0.3b
+
+- No sound in 0.2b: the codec routed the DAC through its own DSP block,
+  which was switched off. Now I2S goes straight to the DAC.
+- Buttons follow the Tracker's labels (table above).
+
+## Known limitations of 0.3b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.

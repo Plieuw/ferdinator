@@ -94,7 +94,7 @@ All implementation decisions must be checked against the actual CE source tree a
 
 ---
 
-## Status: stripped base firmware (0.2b)
+## Status: stripped base firmware (0.3b)
 
 The Tracker application is removed: Ferdinator runs as its own firmware on
 Polyend's unchanged low-level layer for the original Tracker (boot, audio,
