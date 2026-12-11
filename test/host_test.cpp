@@ -1,0 +1,370 @@
+// Host regression tests for the Ferdinator DSP core.
+// Build & run: make -C test   (writes test/out/*.wav for listening)
+#include "fd_engine.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vector>
+
+using namespace fd;
+
+// Engine with its pattern storage alongside (the firmware puts it in SDRAM).
+struct TestEngine : Engine
+{
+    Pattern storage;
+    void init() { Engine::init(&storage); }
+};
+
+static int failures = 0;
+#define CHECK(cond, ...)                                                                          \
+    do                                                                                            \
+    {                                                                                             \
+        if (!(cond))                                                                              \
+        {                                                                                         \
+            failures++;                                                                           \
+            printf("FAIL %s:%d: ", __FILE__, __LINE__);                                           \
+            printf(__VA_ARGS__);                                                                  \
+            printf("\n");                                                                         \
+        }                                                                                         \
+    } while (0)
+
+static void writeWav(const char* path, const std::vector<float>& l, const std::vector<float>& r)
+{
+    FILE* f = fopen(path, "wb");
+    if (!f)
+        return;
+    const uint32_t n = (uint32_t)l.size();
+    const uint32_t rate = 44118, bytes = n * 4;
+    auto u32 = [&](uint32_t v) { fwrite(&v, 4, 1, f); };
+    auto u16 = [&](uint16_t v) { fwrite(&v, 2, 1, f); };
+    fwrite("RIFF", 1, 4, f); u32(36 + bytes); fwrite("WAVEfmt ", 1, 8, f);
+    u32(16); u16(1); u16(2); u32(rate); u32(rate * 4); u16(4); u16(16);
+    fwrite("data", 1, 4, f); u32(bytes);
+    for (uint32_t i = 0; i < n; i++)
+    {
+        int16_t a = (int16_t)lrintf(fmaxf(-1.f, fminf(1.f, l[i])) * 32767.f);
+        int16_t b = (int16_t)lrintf(fmaxf(-1.f, fminf(1.f, r[i])) * 32767.f);
+        fwrite(&a, 2, 1, f);
+        fwrite(&b, 2, 1, f);
+    }
+    fclose(f);
+}
+
+struct Render
+{
+    std::vector<float> l, r;
+};
+
+static Render run(Engine& e, int samples)
+{
+    Render out;
+    out.l.resize(samples);
+    out.r.resize(samples);
+    for (int i = 0; i < samples; i += kBlockSize)
+    {
+        int n = samples - i < kBlockSize ? samples - i : kBlockSize;
+        e.render(&out.l[i], &out.r[i], n);
+    }
+    return out;
+}
+
+static float peakOf(const Render& x, int from = 0, int to = -1)
+{
+    if (to < 0)
+        to = (int)x.l.size();
+    float p = 0;
+    for (int i = from; i < to; i++)
+        p = fmaxf(p, fmaxf(fabsf(x.l[i]), fabsf(x.r[i])));
+    return p;
+}
+
+static bool finite(const Render& x)
+{
+    for (size_t i = 0; i < x.l.size(); i++)
+        if (!isfinite(x.l[i]) || !isfinite(x.r[i]))
+            return false;
+    return true;
+}
+
+static void testEuclid()
+{
+    Track t{};
+    t.length = 16;
+    t.euclidOn = 1;
+    t.euclidHits = 4;
+    clearTrackSteps(t);
+    int hits = 0;
+    for (int i = 0; i < 16; i++)
+        if (isEuclidHit(t, i))
+        {
+            hits++;
+            CHECK(i % 4 == 0, "4/16 hit on step %d", i);
+        }
+    CHECK(hits == 4, "4/16 gives %d hits", hits);
+
+    // E(3,8): 3 hits spread over 8, rotation moves them.
+    t.length = 8;
+    t.euclidHits = 3;
+    for (int rot = 0; rot < 8; rot++)
+    {
+        t.euclidRotate = rot;
+        int c = 0;
+        for (int i = 0; i < 8; i++)
+            c += isEuclidHit(t, i);
+        CHECK(c == 3, "E(3,8) rot %d gives %d hits", rot, c);
+        CHECK(isEuclidHit(t, rot), "E(3,8) rot %d: first hit not at rotation", rot);
+    }
+
+    // Manual steps combine with the generator.
+    t.length = 16;
+    t.euclidHits = 4;
+    t.euclidRotate = 0;
+    t.steps[0].flags = kStepOff; // mute a generated hit
+    t.steps[3].flags = kStepOn;  // add a manual hit
+    CHECK(!stepPlays(t, 0), "kStepOff must mute a euclid hit");
+    CHECK(stepPlays(t, 3), "kStepOn must add a hit");
+    CHECK(stepPlays(t, 4), "untouched euclid hit must play");
+    t.euclidOn = 0;
+    CHECK(stepPlays(t, 3) && !stepPlays(t, 4), "manual-only track");
+
+    // Every length/hits/rotation combination stays in range and gives exactly `hits`.
+    t.euclidOn = 1;
+    clearTrackSteps(t);
+    for (int len = 1; len <= kMaxSteps; len++)
+        for (int h = 0; h <= len; h += (len > 16 ? 7 : 1))
+        {
+            t.length = (uint8_t)len;
+            t.euclidHits = (uint8_t)h;
+            t.euclidRotate = (uint8_t)(len / 3);
+            int c = 0;
+            for (int i = 0; i < len; i++)
+                c += isEuclidHit(t, i);
+            CHECK(c == h, "E(%d,%d) gives %d", h, len, c);
+        }
+}
+
+static void testVoices()
+{
+    for (int inst = 0; inst < kInstrumentCount; inst++)
+    {
+        for (int alt = 0; alt < 2; alt++)
+        {
+            TestEngine e;
+            e.init();
+            e.trigger(inst, 1.0f, alt);
+            Render x = run(e, (int)(kSampleRate * 4));
+            const float p = peakOf(x);
+            CHECK(finite(x), "%s alt%d: NaN/Inf", instrumentName(inst), alt);
+            CHECK(p > 0.05f && p <= 1.0f, "%s alt%d: peak %.3f", instrumentName(inst), alt, p);
+            const float tail = peakOf(x, (int)(kSampleRate * 3.8f));
+            CHECK(tail < 0.001f, "%s alt%d: not decayed (%.5f)", instrumentName(inst), alt, tail);
+        }
+    }
+
+    // Kick fundamental after the sweep: count zero crossings 150..400 ms.
+    TestEngine e;
+    e.init();
+    for (int k = 0; k < kParamCount; k++)
+        e.pattern().tracks[kKick].params[k] = 0.5f;
+    e.pattern().tracks[kKick].params[kDecay] = 1.0f;
+    e.trigger(kKick, 1.0f, false);
+    Render x = run(e, (int)(kSampleRate * 0.5f));
+    int zc = 0;
+    const int a = (int)(kSampleRate * 0.15f), b = (int)(kSampleRate * 0.4f);
+    for (int i = a + 1; i < b; i++)
+        zc += (x.l[i - 1] < 0) != (x.l[i] < 0);
+    const float hz = zc / 2.0f / ((b - a) / kSampleRate);
+    CHECK(hz > 45 && hz < 65, "kick fundamental %.1f Hz", hz);
+}
+
+static void testDistortion()
+{
+    for (int type = 0; type < kDistTypeCount; type++)
+        for (int lvl = 1; lvl <= kDistLevels; lvl++)
+        {
+            TestEngine e;
+            e.init();
+            e.pattern().tracks[kKick].dist[type] = (uint8_t)lvl;
+            e.pattern().tracks[kSnare].dist[type] = (uint8_t)lvl;
+            e.trigger(kKick, 1.0f, false);
+            e.trigger(kSnare, 1.0f, false);
+            Render x = run(e, (int)(kSampleRate * 1.0f));
+            CHECK(finite(x), "%s L%d: NaN", distName(type), lvl);
+            CHECK(peakOf(x) <= 1.0f && peakOf(x) > 0.05f, "%s L%d: peak %.3f", distName(type), lvl,
+                  peakOf(x));
+        }
+
+    // Independence: distortion on the kick must not change a snare-only render.
+    TestEngine a, b;
+    a.init();
+    b.init();
+    b.pattern().tracks[kKick].dist[kCrush] = 4;
+    b.pattern().tracks[kKick].dist[kFold] = 4;
+    a.trigger(kSnare, 1.0f, false);
+    b.trigger(kSnare, 1.0f, false);
+    Render ra = run(a, 20000), rb = run(b, 20000);
+    CHECK(memcmp(ra.l.data(), rb.l.data(), ra.l.size() * 4) == 0,
+          "kick distortion leaked into snare");
+}
+
+static void testTiming()
+{
+    TestEngine e;
+    e.init();
+    Pattern& p = e.pattern();
+    for (int i = 0; i < kInstrumentCount; i++)
+        p.tracks[i].euclidOn = 0;
+    p.tracks[kKick].steps[0].flags = kStepOn;
+    p.tracks[kKick].steps[8].flags = kStepOn;
+    e.setBpm(120.0f);
+    e.play();
+    // 120 BPM: a sixteenth = 0.125 s. Kick on steps 0 and 8 -> onsets at 0 s and 1.0 s.
+    Render x = run(e, (int)(kSampleRate * 2.05f));
+    auto onset = [&](float from, float to) {
+        for (int i = (int)(from * kSampleRate); i < (int)(to * kSampleRate); i++)
+            if (fabsf(x.l[i]) > 0.02f)
+                return i;
+        return -1;
+    };
+    const int o1 = onset(0, 0.1f), o2 = onset(0.9f, 1.1f), o3 = onset(1.9f, 2.05f);
+    CHECK(o1 >= 0 && o1 < 4, "first kick at sample %d", o1);
+    const int expect2 = (int)(kSampleRate * 1.0f);
+    CHECK(abs(o2 - expect2) <= 3, "second kick at %d, expected %d", o2, expect2);
+    const int expect3 = (int)(kSampleRate * 2.0f);
+    CHECK(abs(o3 - expect3) <= 3, "loop kick at %d, expected %d", o3, expect3);
+
+    // Swing delays odd steps only, by swing% of half a step.
+    TestEngine s;
+    s.init();
+    Pattern& q = s.pattern();
+    for (int i = 0; i < kInstrumentCount; i++)
+        q.tracks[i].euclidOn = 0;
+    q.tracks[kRim].steps[1].flags = kStepOn;
+    q.tracks[kRim].swing = 100;
+    s.setBpm(120.0f);
+    s.play();
+    Render y = run(s, (int)(kSampleRate * 0.4f));
+    int on = -1;
+    for (int i = 0; i < (int)y.l.size(); i++)
+        if (fabsf(y.l[i]) > 0.01f)
+        {
+            on = i;
+            break;
+        }
+    const int want = (int)(kSampleRate * (0.125f + 0.0625f));
+    CHECK(abs(on - want) <= 3, "swung rim at %d, expected %d", on, want);
+
+    // Polymeter: a 5-step track wraps on its own.
+    TestEngine m;
+    m.init();
+    m.pattern().tracks[kPerc].length = 5;
+    m.play();
+    run(m, (int)(kSampleRate * 15.0f / 126.0f * 7) + 10);
+    CHECK(m.status().trackPos[kPerc] == 7 % 5, "5-step track pos %d", m.status().trackPos[kPerc]);
+    CHECK(m.status().trackPos[kKick] == 7, "16-step track pos %d", m.status().trackPos[kKick]);
+}
+
+static void testDeterminism()
+{
+    TestEngine a, b;
+    a.init();
+    b.init();
+    a.pattern().tracks[kHat].probability = 60;
+    b.pattern().tracks[kHat].probability = 60;
+    a.play();
+    b.play();
+    Render ra = run(a, 200000), rb = run(b, 200000);
+    CHECK(memcmp(ra.l.data(), rb.l.data(), ra.l.size() * 4) == 0, "renders differ");
+}
+
+static void testPatternValidation()
+{
+    Pattern p;
+    initPattern(p);
+    CHECK(validatePattern(p), "default pattern invalid");
+    setBars(p, 4);
+    CHECK(p.tracks[kKick].length == 64 && p.tracks[kKick].euclidHits == 16, "setBars scaling");
+    CHECK(validatePattern(p), "4-bar pattern invalid");
+    p.tracks[2].params[1] = NAN;
+    CHECK(!validatePattern(p), "NaN param accepted");
+    initPattern(p);
+    p.tracks[0].length = 0;
+    CHECK(!validatePattern(p), "zero length accepted");
+    printf("sizeof(Pattern) = %u bytes\n", (unsigned)sizeof(Pattern));
+}
+
+static void demo()
+{
+    // Eight bars: default groove, then the extra voices, then the distortion matrix.
+    TestEngine e;
+    e.init();
+    Pattern& p = e.pattern();
+    p.tracks[kClap].euclidOn = 1;
+    p.tracks[kClap].euclidHits = 1;
+    p.tracks[kClap].euclidRotate = 4;
+    p.tracks[kHat].swing = 40;
+    p.tracks[kHat].steps[6].flags = kStepAccent;
+    p.tracks[kKick].steps[15].flags = kStepOn;
+    p.tracks[kKick].steps[15].velocity = 70;
+    p.tracks[kKick].steps[15].lock[kTune] = 90;
+    e.play();
+    const int bar = (int)(kSampleRate * 60.0f / 126.0f * 4.0f);
+    Render all;
+    auto add = [&](int samples) {
+        Render x = run(e, samples);
+        all.l.insert(all.l.end(), x.l.begin(), x.l.end());
+        all.r.insert(all.r.end(), x.r.begin(), x.r.end());
+    };
+    add(bar * 2);
+    p.tracks[kTom].euclidOn = 1; p.tracks[kTom].euclidHits = 3; p.tracks[kTom].euclidRotate = 1;
+    p.tracks[kTom].steps[10].flags = kStepAlt | kStepOn;
+    p.tracks[kCymbal].euclidOn = 1; p.tracks[kCymbal].euclidHits = 1;
+    p.tracks[kRim].euclidOn = 1; p.tracks[kPerc].euclidOn = 1;
+    add(bar * 2);
+    for (int t = 0; t < kDistTypeCount; t++)
+    {
+        p.tracks[kKick].dist[t] = 3;
+        p.tracks[kSnare].dist[(t + 2) % kDistTypeCount] = 2;
+        add(bar / 2);
+        p.tracks[kKick].dist[t] = 0;
+        p.tracks[kSnare].dist[(t + 2) % kDistTypeCount] = 0;
+    }
+    writeWav("out/ferdinator_demo.wav", all.l, all.r);
+
+    for (int inst = 0; inst < kInstrumentCount; inst++)
+    {
+        TestEngine v;
+        v.init();
+        Render x;
+        for (int alt = 0; alt < 2; alt++)
+        {
+            v.trigger(inst, 1.0f, alt);
+            Render y = run(v, (int)(kSampleRate * 1.2f));
+            x.l.insert(x.l.end(), y.l.begin(), y.l.end());
+            x.r.insert(x.r.end(), y.r.begin(), y.r.end());
+        }
+        char path[64];
+        snprintf(path, sizeof(path), "out/voice_%d_%s.wav", inst + 1, instrumentName(inst));
+        writeWav(path, x.l, x.r);
+    }
+}
+
+int main()
+{
+    testEuclid();
+    testVoices();
+    testDistortion();
+    testTiming();
+    testDeterminism();
+    testPatternValidation();
+    demo();
+    if (failures)
+    {
+        printf("%d check(s) failed\n", failures);
+        return 1;
+    }
+    printf("all host tests passed\n");
+    return 0;
+}

@@ -1,0 +1,62 @@
+name: Build Ferdinator
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: DSP host tests
+        run: make -C test
+      - name: Upload demo audio
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferdinator-demo-audio
+          path: test/out/*.wav
+
+  firmware:
+    runs-on: ubuntu-22.04
+    needs: host-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache GNU Arm Embedded Toolchain 10.3-2021.10
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: agt/10.3
+          key: arm-none-eabi-10.3-2021.10-linux-x86_64
+
+      - name: Install GNU Arm Embedded Toolchain 10.3-2021.10 (same as Tracker CE)
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          wget -q https://developer.arm.com/-/media/Files/downloads/gnu-rm/10.3-2021.10/gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2
+          mkdir -p agt/10.3
+          tar -xjf gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2 -C agt/10.3 --strip-components=1
+          rm gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2
+
+      - name: DSP core compiles cleanly for Cortex-M4F
+        run: make -C test arm-check ARM="$PWD/agt/10.3/bin/arm-none-eabi-"
+
+      - name: Build original Tracker firmware
+        run: |
+          set -o pipefail
+          tools/build_firmware.sh 2>&1 | tee build.log
+          {
+            echo '### Ferdinator firmware'
+            echo '```'
+            grep -E '^ +(FLASH|RAM|EXTERNAL_RAM):' build.log || true
+            ls -l build/*.ptf
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferdinator-firmware
+          path: build/*.ptf

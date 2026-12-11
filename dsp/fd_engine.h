@@ -1,0 +1,110 @@
+// Ferdinator — drum machine engine: sequencer + voices + distortion + mixer.
+//
+// Threading model (matches the Tracker firmware):
+//   * render() runs in the audio interrupt, once per 128-sample block.
+//   * Everything else is called from the UI main loop.
+//   * UI -> audio communication is through single-byte/float stores into the
+//     pattern (atomic on Cortex-M4) and a lock-free single-producer queue for
+//     live pad hits and transport commands. No locks, no allocation.
+#pragma once
+
+#include "fd_dist.h"
+#include "fd_pattern.h"
+#include "fd_voices.h"
+
+namespace fd
+{
+
+struct EngineStatus
+{
+    volatile bool playing;
+    volatile int16_t trackPos[kInstrumentCount]; // current step per track, -1 when stopped
+    volatile uint8_t flash[kInstrumentCount];    // incremented on every hit (UI animation)
+    volatile uint32_t stepCounter;               // global sixteenths since play
+    volatile float peak;                         // output peak, decays (meter)
+};
+
+class Engine
+{
+  public:
+    // `storage` holds the pattern (on the Tracker it lives in external SDRAM:
+    // it is only touched once per step, the per-sample state stays internal).
+    void init(Pattern* storage);
+
+    // Audio thread. Renders n samples (n <= kBlockSize) of stereo output.
+    void render(float* left, float* right, int n);
+    // Audio thread: true when render() would produce silence (lets the
+    // firmware skip the whole engine and transmit nothing).
+    bool isIdle() const;
+
+    // UI thread -------------------------------------------------------------
+    Pattern& pattern() { return *pat; }
+    const EngineStatus& status() const { return stat; }
+
+    void play();
+    void stop();
+    void setBpm(float bpm);
+    float bpm() const { return pat->bpmTenths * 0.1f; }
+
+    // Live hit from a pad (velocity 0..1). Thread-safe w.r.t. render().
+    void trigger(int inst, float velocity, bool alt);
+
+    void setMasterLevel(float v) { masterLevel = clampf(v, 0.0f, 1.0f); }
+    float masterLevelValue() const { return masterLevel; }
+
+  private:
+    enum CommandType : uint8_t
+    {
+        kCmdTrigger,
+        kCmdPlay,
+        kCmdStop,
+    };
+    struct Command
+    {
+        uint8_t type;
+        uint8_t inst;
+        uint8_t velocity; // 0..127
+        uint8_t alt;
+    };
+    static constexpr int kQueueSize = 32; // power of two
+    Command queue[kQueueSize];
+    volatile uint32_t qHead = 0; // written by UI
+    volatile uint32_t qTail = 0; // written by audio
+    void push(const Command& c);
+    void drainQueue();
+
+    void startVoice(int inst, const float* params, float velocity, bool alt);
+    void onStep();
+    float processVoice(int inst);
+
+    Pattern* pat = nullptr;
+    EngineStatus stat;
+
+    KickVoice kick;
+    SnareVoice snare;
+    HatVoice hat;
+    ClapVoice clap;
+    RimVoice rim;
+    TomVoice tom;
+    CymbalVoice cymbal;
+    PercVoice perc;
+    DistChain dist[kInstrumentCount];
+
+    float panL[kInstrumentCount];
+    float panR[kInstrumentCount];
+    float level[kInstrumentCount];
+    bool active[kInstrumentCount];
+
+    // Swing: a hit can be delayed into the next part of the step.
+    int32_t pending[kInstrumentCount];       // samples until the hit, -1 = none
+    TriggerInfo pendingInfo[kInstrumentCount];
+
+    float samplesPerStep = 0.0f;
+    float stepClock = 0.0f; // samples until the next sixteenth
+    int16_t pos[kInstrumentCount];
+    Noise rng;
+    float masterLevel = 0.8f;
+    float peak = 0.0f;
+};
+
+} // namespace fd

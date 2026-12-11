@@ -91,3 +91,24 @@ After the first hardware test, complete Clap, Rim, Toms, Cymbal, and Percussion,
 - [Polyend Tracker CE](https://github.com/polyend/tracker-ce)
 
 All implementation decisions must be checked against the actual CE source tree and the original Tracker hardware constraints before being treated as complete.
+
+---
+
+## Status: first test build (0.1b)
+
+The first milestone is implemented and builds in CI; **nothing has run on a
+Tracker yet**.
+
+- `dsp/` — eight synthesized voices (kick, snare, hi-hat in focus; clap, rim,
+  toms, cymbal, perc as first versions), a six-stage distortion chain per
+  instrument, the 1–8 bar Euclidean + manual sequencer with probability,
+  velocity, accent, swing and p-locks. Host tests: `make -C test`.
+- `firmware/` — integration into Tracker CE as an extra screen (SHIFT +
+  PERFORMANCE) with a circular sequencer view, pad mapping and the distortion
+  matrix on the right-hand pads.
+- Build: `tools/build_firmware.sh` (GNU Arm GCC 10.3), or download the `.ptf`
+  from the **Build Ferdinator** GitHub Actions run.
+
+See [`docs/hardware-test.md`](docs/hardware-test.md) for flashing, controls,
+the test checklist and known limitations, and
+[`docs/architecture.md`](docs/architecture.md) for how it fits into CE.
