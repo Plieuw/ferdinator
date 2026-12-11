@@ -1,25 +1,22 @@
-# Hardware test build — Ferdinator 0.8b
+# Hardware test build — Ferdinator 0.9b
 
 For the **original Polyend Tracker (MK66)** only. This is a stripped base
 firmware: the Tracker application is gone, the device boots straight into the
 drum machine. Polyend's low-level layer (boot, audio, pads, SD, display,
 bootloader hand-off) is kept unchanged.
 
-## 909 hat and cymbal samples (SD card)
+## 909 hat and cymbal samples
 
-The TR-909's hi-hats and cymbals are samples, so Ferdinator plays real 909
-samples for them, like the machine does: a ROM player whose clock follows
-TUNE, the 909 VCA with DECAY, closed hat choking the open hat, accent from
-velocity, TONE as a low-pass below the middle position.
+The TR-909's hi-hats and cymbals are samples, so Ferdinator plays the
+original 909 ROM samples for them (built into the firmware, see
+`firmware/samples/909/SOURCE.md`), like the machine does: a ROM player whose
+clock follows TUNE, the 909 VCA with DECAY, closed hat choking the open hat,
+accent from velocity, TONE as a low-pass below the middle position.
 
-Copy the WAV files to **`/Ferdinator/909/`** on the SD card. They are sorted
-by name (case does not matter): `crash`, `ride`, `oh`/`open` (open hat),
-`hh`/`ch`/`closed`/`hat` (closed hat); the longest file per kind is used.
-16- or 24-bit PCM, any sample rate, up to 4 s. They load at start-up and when
-the card is inserted; the start-up message shows `909 SAMPLES n/4`. Without
-them the synthesized hats and cymbals play.
-
-The samples are not in the repository (it is public); keep them on the card.
+Optional: WAV files in **`/Ferdinator/909/`** on the SD card replace the
+built-in ones. They are sorted by name (case does not matter): `crash`,
+`ride`, `oh`/`open` (open hat), `hh`/`ch`/`closed`/`hat` (closed hat); the
+longest file per kind is used. 16- or 24-bit PCM, any rate, up to 4 s.
 
 ## Before flashing
 
@@ -29,7 +26,7 @@ That is your way back.
 
 ## Flashing
 
-1. Download `PolyendTracker_FERD_0.8b.ptf` (artifact `ferdinator-firmware` of
+1. Download `PolyendTracker_FERD_0.9b.ptf` (artifact `ferdinator-firmware` of
    the latest green **Build Ferdinator** run, inside a zip).
 2. Copy it to `/Firmware/`.
 3. On the Tracker: **Config > Firmware > Firmware update**, pick the file.
@@ -181,9 +178,13 @@ FILE, PATTERN, PARAMS or screen button 8 returns.
 
 ## New in 0.8b
 
-- Hi-hats, ride and crash play 909 samples from `/Ferdinator/909/` (see above).
+- Hi-hats, ride and crash play 909 samples (see above).
 
-## Known limitations of 0.8b
+## New in 0.9b
+
+- The 909 ROM samples are built into the firmware; no SD card step needed.
+
+## Known limitations of 0.9b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.

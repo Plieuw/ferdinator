@@ -983,7 +983,7 @@ void init(Platform* p)
     for (int i = 0; i < fd::kRomCount; i++)
         n += (samples >> i) & 1;
     char msg[40];
-    snprintf(msg, sizeof(msg), "%s909 SAMPLES %d/4", restored ? "SESSION RESTORED  " : "", n);
+    snprintf(msg, sizeof(msg), "%s%s", restored ? "SESSION RESTORED" : "", n ? "  SD 909 SAMPLES IN USE" : "");
     say(msg);
 }
 
@@ -1280,7 +1280,7 @@ void onCardChange(bool inserted)
         for (int i = 0; i < fd::kRomCount; i++)
             n += (samples >> i) & 1;
         char msg[32];
-        snprintf(msg, sizeof(msg), "SD IN  909 SAMPLES %d/4", n);
+        snprintf(msg, sizeof(msg), n ? "SD IN  909 SAMPLES %d/4" : "SD CARD IN", n);
         say(msg);
     }
     else

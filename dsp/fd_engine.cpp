@@ -1,5 +1,7 @@
 #include "fd_engine.h"
 
+#include "fd_rom909.h"
+
 #include <string.h>
 
 namespace fd
@@ -17,6 +19,9 @@ void Engine::init(Pattern* storage)
         shCache[i] = 0xFF;
     shMix = 0.0f;
     shGateLeft = 0;
+    // Built-in TR-909 ROM samples for hats and cymbals (SD card files may replace them).
+    for (int i = 0; i < kRomCount; i++)
+        setSample(i, kRom909[i].data, kRom909[i].length, (float)kRom909[i].rate / kSampleRate);
     initPattern(*pat);
     memset((void*)&stat, 0, sizeof(stat));
     for (int i = 0; i < kInstrumentCount; i++)

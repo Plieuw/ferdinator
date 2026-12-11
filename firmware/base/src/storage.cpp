@@ -1,6 +1,7 @@
 #include "storage.h"
 
 #include "AudioFerdinator.h"
+#include "fd_rom909.h"
 #include "Platform.h"
 #include "cr_section_macros.h"
 
@@ -314,6 +315,12 @@ uint8_t loadKitSamples()
         {
             ferdEngine.setSample(slot, romData[slot], frames, (float)rate / fd::kSampleRate);
             mask |= (uint8_t)(1u << slot);
+        }
+        else
+        {
+            // Unreadable file: back to the built-in 909 sample.
+            const fd::Rom909& r = fd::kRom909[slot];
+            ferdEngine.setSample(slot, r.data, r.length, (float)r.rate / fd::kSampleRate);
         }
     }
     return mask;

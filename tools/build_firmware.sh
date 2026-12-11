@@ -55,6 +55,7 @@ cp "$ROOT"/firmware/base/src/* "$APP/src/"
 cp "$ROOT"/dsp/*.h "$ROOT"/dsp/*.cpp "$APP/src/"
 mkdir -p "$APP/src/nh"
 cp "$ROOT"/dsp/nh/* "$APP/src/nh/"
+python3 "$ROOT/tools/wav2rom.py" "$ROOT/firmware/samples/909" "$APP/src/fd_rom909.cpp"
 cp "$CE_DIR"/core/libs/FT812/{FT812.cpp,FT812.h,FT81x.h,DisplayList.cpp,DisplayList.h} "$APP/src/"
 cp "$CE_DIR"/core/include/* "$APP/include/"
 
