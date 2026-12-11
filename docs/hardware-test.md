@@ -1,4 +1,4 @@
-# Hardware test build — Ferdinator 0.4b
+# Hardware test build — Ferdinator 0.5b
 
 For the **original Polyend Tracker (MK66)** only. This is a stripped base
 firmware: the Tracker application is gone, the device boots straight into the
@@ -13,7 +13,7 @@ That is your way back.
 
 ## Flashing
 
-1. Download `PolyendTracker_FERD_0.4b.ptf` (artifact `ferdinator-firmware` of
+1. Download `PolyendTracker_FERD_0.5b.ptf` (artifact `ferdinator-firmware` of
    the latest green **Build Ferdinator** run, inside a zip).
 2. Copy it to `/Firmware/`.
 3. On the Tracker: **Config > Firmware > Firmware update**, pick the file.
@@ -56,7 +56,7 @@ matrix of the selected instrument, as in the first objective:
 
 | Columns | 1–2 | 3–4 | 5–6 | 7–8 | 9–10 | 11–12 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| effect | DRIVE | GAIN | FOLD | WARP | FM | CRUSH |
+| effect | DRIVE | MACKIE | FOLD | WARP | FM | CRUSH |
 
 Row 1 (top) = subtle, row 4 (bottom) = maximum. Press the lit pad again to
 switch that effect off. The LEDs show each effect's level as a bar from the top.
@@ -80,7 +80,7 @@ screen buttons; the encoder changes the selected field.
 | :--- | :--- |
 | PATTERN | rhythm page: LENGTH HITS ROTATE EUCLID PROB SWING BARS BPM |
 | PARAMS | sound page: LEVEL TUNE DECAY TONE CHAR PAN VELOCITY ACCENT |
-| FX | effect page: DRIVE GAIN FOLD WARP FM CRUSH (0–4, same as the pad matrix) |
+| FX | press repeatedly: DISTORTION (DRIVE MACKIE FOLD WARP FM CRUSH, 0–4, same as the pads) → SHERMAN 1 → SHERMAN 2 |
 | VOL | step page: velocity, probability, accent and alt sound of the cursor step |
 | MASTER | BPM, MASTER LEVEL, VOLUME, BARS |
 | FILE | SYSTEM screen at the pattern slots |
@@ -126,11 +126,30 @@ FILE, PATTERN, PARAMS or screen button 8 returns.
 - Whole pad field = distortion matrix (top row subtle); instruments on the
   play layer (SHIFT / PERFORMANCE).
 
-## Known limitations of 0.4b
+## New in 0.5b
+
+- **909 kit, component models** from `nanohardcore` (built from the TR-909
+  service notes): bass drum fully component-level (envelope capacitors with
+  diode charge paths, integrator VCO + Schmitt, diode shaper, Q12 VCA,
+  Sallen-Key attack); snare a simplified component model; hats, clap, rim,
+  toms, ride/crash and cowbell as 909 voicings of a shared metal/noise core.
+  Sound parameters follow the 909 knobs (KICK: TUNE DECAY ATTACK + sweep
+  DEPTH; SNARE: TUNE TONE SNAPPY; "-" = not used by that voice).
+  Velocity drives the 909 accent.
+- **MACKIE** replaces GAIN in the matrix: the Mackie 1202-VLZ PRO line preamp
+  (TRIM, two-step rail clipping of the U7 legs) and the GAIN amp U40A,
+  component-level; level 1 = just clipping, 4 = TRIM and GAIN fully up.
+- **Sherman Filterbank 2** on the master (FX → SHERMAN 1/2): two
+  switched-capacitor filters, HARMONICS sync, resonance, ADSR gated by an
+  instrument (GATE) or every hit. Cutoff ceiling 6 kHz for now (CPU).
+- Patterns from 0.4b cannot be loaded (file version 2).
+
+## Known limitations of 0.5b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.
 - No MIDI, no USB audio, no audio input, no radio.
-- Clap, rim, toms, cymbal, perc are first versions.
+- Check the DSP % with the Sherman on and all voices playing; the Sherman
+  ceiling and the kit levels are calibrated on a PC only.
 - Live recording quantises to the step that is playing.
 - The pad map is a proposal (pad = row × 12 + column, from the CE source).

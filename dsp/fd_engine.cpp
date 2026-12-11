@@ -8,6 +8,15 @@ namespace fd
 void Engine::init(Pattern* storage)
 {
     pat = storage;
+    kit.init();
+    sherman_init(&sherman, kSampleRate);
+    // Cutoff ceiling on the 180 MHz MK66: the switched-capacitor clock runs at
+    // 50 x fc, every clock edge costs work. CAL: raise once the DSP meter allows.
+    sherman.fmax = 6000.0f;
+    for (int i = 0; i < 16; i++)
+        shCache[i] = 0xFF;
+    shMix = 0.0f;
+    shGateLeft = 0;
     initPattern(*pat);
     memset((void*)&stat, 0, sizeof(stat));
     for (int i = 0; i < kInstrumentCount; i++)
@@ -16,6 +25,7 @@ void Engine::init(Pattern* storage)
         active[i] = false;
         pending[i] = -1;
         pos[i] = -1;
+        quiet[i] = 0;
         level[i] = 0.0f;
         panL[i] = panR[i] = 0.7071f;
         stat.trackPos[i] = -1;
@@ -106,18 +116,10 @@ void Engine::startVoice(int inst, const float* params, float velocity, bool alt)
     t.velocity = clampf(velocity, 0.0f, 1.5f);
     t.alt = alt;
 
-    switch (inst)
-    {
-    case kKick: kick.trigger(t); break;
-    case kSnare: snare.trigger(t); break;
-    case kHat: hat.trigger(t); break;
-    case kClap: clap.trigger(t); break;
-    case kRim: rim.trigger(t); break;
-    case kTom: tom.trigger(t); break;
-    case kCymbal: cymbal.trigger(t); break;
-    case kPerc: perc.trigger(t); break;
-    default: return;
-    }
+    if (inst < 0 || inst >= kInstrumentCount)
+        return;
+    kit.trigger(inst, t);
+    quiet[inst] = 0;
 
     // Level: quadratic feel; pan: equal power (cheap polynomial).
     const float l = t.params[kLevel];
@@ -128,6 +130,45 @@ void Engine::startVoice(int inst, const float* params, float velocity, bool alt)
     panR[inst] = sinPhase(pan * 0.25f);
     active[inst] = true;
     stat.flash[inst] = (uint8_t)(stat.flash[inst] + 1);
+    shermanGate(inst);
+}
+
+void Engine::shermanGate(int inst)
+{
+    const uint8_t src = pat->sherman[kShGate];
+    if (src != 8 && src != inst)
+        return;
+    sherman_gate(&sherman, 1);
+    shGateLeft = (int32_t)(0.03f * kSampleRate); // 30 ms gate, like a trigger
+}
+
+void Engine::updateSherman()
+{
+    const uint8_t* v = pat->sherman;
+    bool changed = false;
+    for (int i = 0; i < kShParamCount; i++)
+        if (v[i] != shCache[i])
+        {
+            shCache[i] = v[i];
+            changed = true;
+        }
+    if (!changed)
+        return;
+    static const uint8_t kHarmValid = 11;
+    auto u = [](uint8_t x) { return x * (1.0f / 127.0f); };
+    auto bi = [](uint8_t x) { return clampf((x - 64) * (1.0f / 63.0f), -1.0f, 1.0f); };
+    sherman.k_in = u(v[kShInput]);
+    sherman.k_f1 = u(v[kShFreq1]);
+    sherman.k_r1 = u(v[kShReso1]);
+    sherman.k_f2 = u(v[kShFreq2]);
+    sherman.k_r2 = u(v[kShReso2]);
+    sherman.k_env1 = bi(v[kShEnv1]);
+    sherman.k_env2 = bi(v[kShEnv2]);
+    sherman.harm = v[kShHarm] > kHarmValid ? kHarmValid : v[kShHarm];
+    sherman.k_ser = u(v[kShSerial]);
+    sherman.k_d = u(v[kShDecay]);
+    sherman.in_k = -1.0f; // input gain is recomputed on the next sample
+    sherman_update(&sherman);
 }
 
 void Engine::onStep()
@@ -179,22 +220,6 @@ void Engine::onStep()
     stat.stepCounter = stat.stepCounter + 1;
 }
 
-float Engine::processVoice(int inst)
-{
-    switch (inst)
-    {
-    case kKick: return kick.process();
-    case kSnare: return snare.process();
-    case kHat: return hat.process();
-    case kClap: return clap.process();
-    case kRim: return rim.process();
-    case kTom: return tom.process();
-    case kCymbal: return cymbal.process();
-    case kPerc: return perc.process();
-    }
-    return 0.0f;
-}
-
 bool Engine::isIdle() const
 {
     if (stat.playing || qTail != qHead)
@@ -216,6 +241,8 @@ void Engine::render(float* left, float* right, int n)
 
     const float master = masterLevel;
     float blockPeak = 0.0f;
+    updateSherman();
+    const float shTarget = pat->sherman[kShOn] ? 1.0f : 0.0f;
 
     for (int s = 0; s < n; s++)
     {
@@ -244,12 +271,27 @@ void Engine::render(float* left, float* right, int n)
         {
             if (!active[i])
                 continue;
-            float x = processVoice(i);
+            float x = kit.process(i);
+            if (x > 0.00003f || x < -0.00003f)
+                quiet[i] = 0;
+            else if (quiet[i] < 0xFFFF)
+                quiet[i]++;
             if (!dist[i].isIdle())
                 x = dist[i].process(x);
             x *= level[i];
             l += x * panL[i];
             r += x * panR[i];
+        }
+        if (shMix > 0.0001f || shTarget > 0.0f)
+        {
+            shMix += (shTarget - shMix) * 0.002f;
+            if (shGateLeft > 0 && --shGateLeft == 0)
+                sherman_gate(&sherman, 0);
+            // Mono filterbank on the mix (+-1 full scale ~ +-2 V at its input).
+            // CAL: x0.16 brings open filters at unity INPUT back to the dry level.
+            const float wet = sherman_tick(&sherman, l + r) * 0.16f;
+            l += (wet - l) * shMix;
+            r += (wet - r) * shMix;
         }
         l = softClip(l * master * 1.2f);
         r = softClip(r * master * 1.2f);
@@ -260,26 +302,10 @@ void Engine::render(float* left, float* right, int n)
             blockPeak = a;
     }
 
-    // Retire silent voices once per block (their process() is cheap anyway).
+    // Retire voices that stayed silent for ~0.1 s (their tick costs nothing then).
     for (int i = 0; i < kInstrumentCount; i++)
-    {
-        if (!active[i])
-            continue;
-        bool silent = false;
-        switch (i)
-        {
-        case kKick: silent = kick.amp < 0.00002f; break;
-        case kSnare: silent = snare.body < 0.00002f && snare.nz < 0.00002f; break;
-        case kHat: silent = hat.amp < 0.00002f; break;
-        case kClap: silent = clap.burstsLeft == 0 && clap.burst < 0.00002f && clap.tail < 0.00002f; break;
-        case kRim: silent = rim.amp < 0.00002f; break;
-        case kTom: silent = tom.amp < 0.00002f; break;
-        case kCymbal: silent = cymbal.amp < 0.00002f; break;
-        case kPerc: silent = perc.amp < 0.00002f; break;
-        }
-        if (silent)
-            active[i] = false; // the chain's tail of a silent voice is silence too
-    }
+        if (active[i] && quiet[i] > 4400)
+            active[i] = false;
 
     peak = peak * 0.9f;
     if (blockPeak > peak)

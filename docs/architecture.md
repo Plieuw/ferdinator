@@ -18,6 +18,7 @@ a few input callbacks. Ferdinator implements that contract itself
 
 ```
 dsp/                        drum machine core (C++20, no heap, host-testable)
+dsp/nh/                     909 kit + Sherman component models (C99, from Plieuw/nanohardcore f2f4455)
 firmware/
   ce.lock                   pinned Tracker CE commit (platform layer + contract headers)
   base/makefile             builds the application as libTracker.a

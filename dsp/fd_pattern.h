@@ -53,7 +53,25 @@ struct Track
 };
 
 constexpr uint32_t kPatternMagic = 0x46455244u; // 'FERD'
-constexpr uint16_t kPatternVersion = 1;
+constexpr uint16_t kPatternVersion = 2; // 2: Sherman settings added
+
+// Sherman Filterbank 2 on the master (one instance, mono). 0..127 unless noted.
+enum ShermanParam : uint8_t
+{
+    kShOn = 0,   // 0/1
+    kShInput,    // input level / overdrive (unity at ~42)
+    kShFreq1,
+    kShReso1,
+    kShFreq2,
+    kShReso2,
+    kShEnv1,     // ADSR -> filter 1, bipolar: 64 = none
+    kShHarm,     // 0 = free, 1..11 = HARMONICS ratios 1,1.5,2,3,4,5,6,7,8,9,16
+    kShEnv2,     // ADSR -> filter 2, bipolar
+    kShSerial,   // 0 parallel .. 127 serial
+    kShDecay,    // ADSR decay
+    kShGate,     // 0..7 = instrument that gates the ADSR, 8 = every hit
+    kShParamCount
+};
 
 struct Pattern
 {
@@ -64,6 +82,7 @@ struct Pattern
     uint16_t bpmTenths; // 600..2400 = 60.0..240.0 BPM
     uint16_t reserved2;
     Track tracks[kInstrumentCount];
+    uint8_t sherman[16]; // ShermanParam values
 };
 
 void initPattern(Pattern& p);          // a playable 909-ish starting groove

@@ -5,7 +5,7 @@ namespace fd
 
 namespace
 {
-const char* const kDistNames[kDistTypeCount] = { "DRIVE", "GAIN", "FOLD", "WARP", "FM", "CRUSH" };
+const char* const kDistNames[kDistTypeCount] = { "DRIVE", "MACKIE", "FOLD", "WARP", "FM", "CRUSH" };
 
 inline float floorf_(float x)
 {
@@ -45,6 +45,7 @@ float DistChain::process(float x)
     {
         envFollow.setCutoff(120.0f);
         dcBlock.setCutoff(18.0f);
+        mackie.init();
         configured = true;
     }
 
@@ -72,13 +73,18 @@ float DistChain::process(float x)
         x = softClip(x * d) * (1.0f - 0.15f * a[kOverdrive]);
     }
 
-    // 2. Gain distortion: hard, asymmetric clipping.
+    // 2. Gain distortion: a driven Mackie 1202 channel (TRIM + GAIN), component model.
     if (a[kGain] > 0.0f)
     {
-        const float d = 1.0f + a[kGain] * a[kGain] * 30.0f;
-        float y = x * d;
-        y = clampf(y, -0.6f, 0.85f);
-        x = y * (1.0f / 0.85f);
+        if (level[kGain])
+            gainLevel = level[kGain] > kDistLevels ? kDistLevels : level[kGain];
+        mackie.setLevel(gainLevel);
+        const float wet = mackie.process(x);
+        // a[] glides 0 -> level/4 when switched on: use it as a short crossfade.
+        float mix = a[kGain] * kDistLevels / gainLevel;
+        if (mix > 1.0f)
+            mix = 1.0f;
+        x += (wet - x) * mix;
     }
 
     // 3. Wavefolder: triangle fold, identity for |x| <= 1 at zero gain.

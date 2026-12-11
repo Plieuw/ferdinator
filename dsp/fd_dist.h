@@ -5,6 +5,7 @@
 #pragma once
 
 #include "fd_dsp.h"
+#include "fd_mackie.h"
 
 namespace fd
 {
@@ -35,6 +36,8 @@ struct DistChain
 
   private:
     Smooth amt[kDistTypeCount];
+    MackieGain mackie; // GAIN stage: Mackie 1202 preamp + GAIN amp, component model
+    uint8_t gainLevel = 1;
     OnePole envFollow;
     OnePole dcBlock;
     float fmPhase = 0.0f;

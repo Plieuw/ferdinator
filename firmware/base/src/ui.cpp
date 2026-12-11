@@ -86,11 +86,18 @@ enum Field : uint8_t
     kFieldStepProb,
     kFieldStepAccent,
     kFieldStepAlt,
-    kFieldNone,
+    kFieldSh0, // + fd::ShermanParam
+    kFieldNone = kFieldSh0 + 12,
     kFieldCount
 };
 
 static_assert(fd::kDistTypeCount == 6, "kFieldStepVel assumes six distortion fields");
+static_assert(fd::kShParamCount == 12, "kFieldNone assumes twelve Sherman fields");
+
+constexpr uint8_t shField(int k)
+{
+    return (uint8_t)((int)kFieldSh0 + k);
+}
 
 enum Page : uint8_t
 {
@@ -99,9 +106,12 @@ enum Page : uint8_t
     kPageFx,
     kPageStep,
     kPageMaster,
+    kPageSherman,
+    kPageSherman2,
     kPageCount
 };
-const char* const kPageNames[kPageCount] = { "PATTERN", "PARAMS", "FX", "STEP", "MASTER" };
+const char* const kPageNames[kPageCount] = { "PATTERN", "PARAMS", "DISTORTION", "STEP", "MASTER",
+                                             "SHERMAN 1", "SHERMAN 2" };
 const uint8_t kPageFields[kPageCount][8] = {
     { kFieldLength, kFieldHits, kFieldRotate, kFieldEuclid, kFieldProb, kFieldSwing, kFieldBars, kFieldBpm },
     { kFieldLevel, kFieldTune, kFieldDecay, kFieldTone, kFieldSnap, kFieldPan, kFieldVelocity, kFieldAccent },
@@ -110,7 +120,13 @@ const uint8_t kPageFields[kPageCount][8] = {
     { kFieldStepVel, kFieldStepProb, kFieldStepAccent, kFieldStepAlt, kFieldNone, kFieldNone, kFieldNone,
       kFieldNone },
     { kFieldBpm, kFieldMaster, kFieldVolume, kFieldBars, kFieldNone, kFieldNone, kFieldNone, kFieldNone },
+    { shField(fd::kShOn), shField(fd::kShInput), shField(fd::kShFreq1), shField(fd::kShReso1),
+      shField(fd::kShFreq2), shField(fd::kShReso2), shField(fd::kShEnv1), shField(fd::kShHarm) },
+    { shField(fd::kShEnv2), shField(fd::kShSerial), shField(fd::kShDecay), shField(fd::kShGate),
+      kFieldNone, kFieldNone, kFieldNone, kFieldNone },
 };
+
+const char* const kHarmNames[12] = { "FREE", "x1", "x1.5", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x16" };
 
 enum Screen : uint8_t
 {
@@ -279,6 +295,40 @@ void fieldText(int f, char* name, char* value, float* bar, bool* locked)
         break;
     case kFieldNone: name[0] = 0; break;
     default:
+        if (f >= kFieldSh0 && f < (int)kFieldSh0 + (int)fd::kShParamCount)
+        {
+            const int k = f - kFieldSh0;
+            const uint8_t v = pat().sherman[k];
+            static const char* const names[fd::kShParamCount] = { "SHERMAN", "INPUT",  "FREQ 1", "RESO 1",
+                                                                  "FREQ 2",  "RESO 2", "ENV>F1", "HARMON",
+                                                                  "ENV>F2",  "SERIAL", "DECAY",  "GATE" };
+            snprintf(name, 16, "%s", names[k]);
+            switch (k)
+            {
+            case fd::kShOn: snprintf(value, 16, v ? "ON" : "OFF"); break;
+            case fd::kShHarm: snprintf(value, 16, "%s", kHarmNames[v > 11 ? 11 : v]); break;
+            case fd::kShGate: snprintf(value, 16, "%s", v >= 8 ? "ALL" : kShortNames[v]); break;
+            case fd::kShEnv1:
+            case fd::kShEnv2: snprintf(value, 16, "%+d", (int)v - 64); break;
+            case fd::kShFreq1:
+            case fd::kShFreq2:
+            {
+                // FREQ knob law of the model: 2 Hz .. ~12 kHz in octaves
+                const float hz = exp2f(1.0f + 12.6f * (v / 127.0f));
+                if (hz >= 1000.0f)
+                    snprintf(value, 16, "%d.%dk", (int)(hz / 1000.0f), (int)(hz / 100.0f) % 10);
+                else
+                    snprintf(value, 16, "%d", (int)hz);
+                *bar = v / 127.0f;
+                break;
+            }
+            default:
+                snprintf(value, 16, "%d", v);
+                *bar = v / 127.0f;
+                break;
+            }
+            return;
+        }
         if (f >= kFieldDist0 && f < (int)kFieldDist0 + (int)fd::kDistTypeCount)
         {
             const int d = f - kFieldDist0;
@@ -808,6 +858,20 @@ void editField(int f, int delta)
             t.steps[cursor].flags &= (uint8_t)~fd::kStepAlt;
         break;
     default:
+        if (f >= kFieldSh0 && f < (int)kFieldSh0 + (int)fd::kShParamCount)
+        {
+            const int k = f - kFieldSh0;
+            uint8_t& v = pat().sherman[k];
+            if (k == fd::kShOn)
+                v = delta > 0 ? 1 : 0;
+            else if (k == fd::kShHarm)
+                v = (uint8_t)clampi(v + (delta > 0 ? 1 : -1), 0, 11);
+            else if (k == fd::kShGate)
+                v = (uint8_t)clampi(v + (delta > 0 ? 1 : -1), 0, 8);
+            else
+                v = (uint8_t)clampi(v + delta, 0, 127);
+            break;
+        }
         if (f >= kFieldDist0 && f < (int)kFieldDist0 + (int)fd::kDistTypeCount)
             t.dist[f - kFieldDist0] = (uint8_t)clampi(t.dist[f - kFieldDist0] + (delta > 0 ? 1 : -1), 0, fd::kDistLevels);
         break;
@@ -1019,7 +1083,11 @@ void onButton(uint8_t b, uint8_t state)
     {
     case btn::kPattern: page = kPagePattern; slot = 0; break;
     case btn::kParams: page = kPageParams; slot = 1; break;
-    case btn::kFx: page = kPageFx; slot = 0; break;
+    case btn::kFx:
+        // FX cycles: distortion -> Sherman 1/2 -> Sherman 2/2 -> distortion
+        page = page == kPageFx ? kPageSherman : (page == kPageSherman ? kPageSherman2 : kPageFx);
+        slot = 0;
+        break;
     case btn::kVol: page = kPageStep; slot = 0; break;
     case btn::kMaster: page = kPageMaster; slot = 0; break;
     case btn::kConfig: openSystem(); break;

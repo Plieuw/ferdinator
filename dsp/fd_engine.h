@@ -12,6 +12,11 @@
 #include "fd_pattern.h"
 #include "fd_voices.h"
 
+extern "C"
+{
+#include "nh/sherman.h"
+}
+
 namespace fd
 {
 
@@ -75,19 +80,20 @@ class Engine
 
     void startVoice(int inst, const float* params, float velocity, bool alt);
     void onStep();
-    float processVoice(int inst);
 
     Pattern* pat = nullptr;
     EngineStatus stat;
 
-    KickVoice kick;
-    SnareVoice snare;
-    HatVoice hat;
-    ClapVoice clap;
-    RimVoice rim;
-    TomVoice tom;
-    CymbalVoice cymbal;
-    PercVoice perc;
+    Kit kit;
+
+    // Sherman Filterbank 2 on the master (component model from nanohardcore).
+    Sherman sherman;
+    uint8_t shCache[16];
+    float shMix = 0.0f;      // 0 = dry .. 1 = Sherman (glides, no clicks on/off)
+    int32_t shGateLeft = 0;  // samples until the ADSR gate closes
+    void updateSherman();
+    void shermanGate(int inst);
+    uint16_t quiet[kInstrumentCount]; // consecutive near-silent samples (voice retirement)
     DistChain dist[kInstrumentCount];
 
     float panL[kInstrumentCount];

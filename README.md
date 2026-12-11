@@ -94,7 +94,7 @@ All implementation decisions must be checked against the actual CE source tree a
 
 ---
 
-## Status: stripped base firmware (0.4b)
+## Status: stripped base firmware (0.5b)
 
 The Tracker application is removed: Ferdinator runs as its own firmware on
 Polyend's unchanged low-level layer for the original Tracker (boot, audio,
@@ -103,8 +103,9 @@ and has a **firmware switcher** (CONFIG → SYSTEM screen) to flash any `.ptf`
 from `/Firmware/`; the recovery pinhole keeps working as always.
 **Nothing has run on a Tracker yet.**
 
-- `dsp/` — eight synthesized voices, six-stage distortion chain per
-  instrument, 1–8 bar Euclidean + manual sequencer (probability, velocity,
+- `dsp/` — TR-909 kit as component models (`dsp/nh`, from
+  Plieuw/nanohardcore), six-stage distortion chain per instrument with a
+  component-level Mackie 1202 gain stage, Sherman Filterbank 2 on the master, 1–8 bar Euclidean + manual sequencer (probability, velocity,
   accent, swing, p-locks). Host tests: `make -C test`.
 - `firmware/base/` — the application: drum screen with the circular view and
   a 64-step grid (gate, accent), the whole pad field as distortion matrix

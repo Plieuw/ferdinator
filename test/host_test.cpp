@@ -154,11 +154,13 @@ static void testVoices()
             TestEngine e;
             e.init();
             e.trigger(inst, 1.0f, alt);
-            Render x = run(e, (int)(kSampleRate * 4));
+            const float secs = inst == kCymbal ? 9.0f : 4.0f; // a 909 crash rings long
+            Render x = run(e, (int)(kSampleRate * secs));
             const float p = peakOf(x);
+            printf("  %-7s alt%d peak %.2f\n", instrumentName(inst), alt, p);
             CHECK(finite(x), "%s alt%d: NaN/Inf", instrumentName(inst), alt);
             CHECK(p > 0.05f && p <= 1.0f, "%s alt%d: peak %.3f", instrumentName(inst), alt, p);
-            const float tail = peakOf(x, (int)(kSampleRate * 3.8f));
+            const float tail = peakOf(x, (int)(kSampleRate * (secs - 0.2f)));
             CHECK(tail < 0.001f, "%s alt%d: not decayed (%.5f)", instrumentName(inst), alt, tail);
         }
     }
@@ -286,6 +288,37 @@ static void testDeterminism()
     CHECK(memcmp(ra.l.data(), rb.l.data(), ra.l.size() * 4) == 0, "renders differ");
 }
 
+static void testSherman()
+{
+    // Master Sherman: every HARMONICS setting, resonance up, both envelopes: finite, bounded.
+    for (int harm = 0; harm <= 11; harm += 3)
+    {
+        TestEngine e;
+        e.init();
+        uint8_t* sh = e.pattern().sherman;
+        sh[kShOn] = 1;
+        sh[kShHarm] = (uint8_t)harm;
+        sh[kShReso1] = 120;
+        sh[kShReso2] = 120;
+        sh[kShInput] = 110;
+        sh[kShEnv2] = 20;
+        sh[kShGate] = 8;
+        e.play();
+        Render x = run(e, (int)(kSampleRate * 2.0f));
+        CHECK(finite(x), "sherman harm %d: NaN", harm);
+        CHECK(peakOf(x) <= 1.0001f && peakOf(x) > 0.02f, "sherman harm %d: peak %.3f", harm, peakOf(x));
+    }
+    // Off = no change to the dry mix.
+    TestEngine a, b;
+    a.init();
+    b.init();
+    b.pattern().sherman[kShFreq1] = 10; // settings change nothing while it is off
+    a.play();
+    b.play();
+    Render ra = run(a, 30000), rb = run(b, 30000);
+    CHECK(memcmp(ra.l.data(), rb.l.data(), ra.l.size() * 4) == 0, "sherman off still changes the sound");
+}
+
 static void testPatternValidation()
 {
     Pattern p;
@@ -345,6 +378,13 @@ static void demo()
         p.tracks[kKick].dist[t] = 0;
         p.tracks[kSnare].dist[(t + 2) % kDistTypeCount] = 0;
     }
+    p.sherman[kShOn] = 1;
+    p.sherman[kShReso1] = 95;
+    p.sherman[kShGate] = kKick;
+    add(bar * 2);
+    p.sherman[kShHarm] = 4;
+    p.sherman[kShEnv2] = 110;
+    add(bar * 2);
     writeWav("out/ferdinator_demo.wav", all.l, all.r);
 
     for (int inst = 0; inst < kInstrumentCount; inst++)
@@ -372,6 +412,7 @@ int main()
     testDistortion();
     testTiming();
     testDeterminism();
+    testSherman();
     testPatternValidation();
     demo();
     if (failures)

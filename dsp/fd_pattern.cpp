@@ -46,6 +46,10 @@ void initPattern(Pattern& p)
         defaultParams(i, t.params);
         clearTrackSteps(t);
     }
+    static const uint8_t kShDefaults[kShParamCount] = { 0, 42, 95, 44, 89, 44, 96, 0, 64, 0, 44, 0 };
+    for (int i = 0; i < kShParamCount; i++)
+        p.sherman[i] = kShDefaults[i];
+
     // Default: 4 bars = 64 steps, generators stretched to keep the 1-bar feel.
     setBars(p, 4);
     // Hats: closed offbeats from the generator, a manual open hat closing each bar.
@@ -83,6 +87,11 @@ bool validatePattern(const Pattern& p)
     if (p.magic != kPatternMagic || p.version != kPatternVersion)
         return false;
     if (p.bars < 1 || p.bars > kMaxBars || p.bpmTenths < 600 || p.bpmTenths > 2400)
+        return false;
+    for (int i = 0; i < kShParamCount; i++)
+        if (p.sherman[i] > 127)
+            return false;
+    if (p.sherman[kShOn] > 1 || p.sherman[kShHarm] > 11 || p.sherman[kShGate] > 8)
         return false;
     for (int i = 0; i < kInstrumentCount; i++)
     {

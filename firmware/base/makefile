@@ -10,7 +10,8 @@ OBJ_DIR     := $(BUILD_DIR)/obj
 TARGET      := $(BUILD_DIR)/libTracker.a
 
 SRCS := $(wildcard src/*.cpp)
-OBJS := $(patsubst src/%.cpp,$(OBJ_DIR)/%.o,$(SRCS))
+CSRCS := $(wildcard src/nh/*.c)
+OBJS := $(patsubst src/%.cpp,$(OBJ_DIR)/%.o,$(SRCS)) $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(CSRCS))
 DEPS := $(OBJS:.o=.d)
 
 DEFINES  := -D__NEWLIB__ -DKINETISK -D__MK66FX1M0__ -DF_CPU=180000000 -DCPU_MK66FX1M0VMD18 \
@@ -27,6 +28,13 @@ build: $(TARGET)
 $(OBJ_DIR)/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(TOOLCHAIN)c++ $(DEFINES) $(INCLUDES) $(CPUFLAGS) $(CXXFLAGS) -c -o $@ $<
+
+CFLAGS ?= -std=c99 -O2 -g -fno-common -ffunction-sections -fdata-sections -ffreestanding \
+          -specs=nano.specs -Wall -Wextra -MMD -MP
+
+$(OBJ_DIR)/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(TOOLCHAIN)gcc $(INCLUDES) $(CPUFLAGS) $(CFLAGS) -c -o $@ $<
 
 $(TARGET): $(OBJS)
 	@rm -f $@

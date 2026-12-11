@@ -53,6 +53,8 @@ mkdir -p "$APP/src" "$APP/include"
 cp "$ROOT/firmware/base/makefile" "$APP/"
 cp "$ROOT"/firmware/base/src/* "$APP/src/"
 cp "$ROOT"/dsp/*.h "$ROOT"/dsp/*.cpp "$APP/src/"
+mkdir -p "$APP/src/nh"
+cp "$ROOT"/dsp/nh/* "$APP/src/nh/"
 cp "$CE_DIR"/core/libs/FT812/{FT812.cpp,FT812.h,FT81x.h,DisplayList.cpp,DisplayList.h} "$APP/src/"
 cp "$CE_DIR"/core/include/* "$APP/include/"
 

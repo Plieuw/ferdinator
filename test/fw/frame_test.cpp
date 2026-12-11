@@ -104,7 +104,7 @@ int main()
     float l[128], r[128];
     ferdEngine.render(l, r, 128); // start the transport
 
-    const uint8_t pages[] = { btn::kPattern, btn::kParams, btn::kFx, btn::kVol, btn::kMaster };
+    const uint8_t pages[] = { btn::kPattern, btn::kParams, btn::kFx, btn::kFx, btn::kFx, btn::kVol, btn::kMaster };
     for (uint8_t b : pages)
     {
         ui::onButton(b, kPress);
