@@ -32,6 +32,10 @@ Timer* tmr = nullptr;
 bool swapPending = false;
 uint32_t swapAt = 0;
 uint32_t words = 0;
+// Skip redundant state words: a frame only holds ~2040 of them.
+uint32_t curColor = 0xFFFFFFFFu;
+uint16_t curPointSize = 0xFFFF;
+uint16_t curLineWidth = 0xFFFF;
 
 const uint8_t* metricsFor(uint8_t handle)
 {
@@ -79,21 +83,19 @@ bool ready()
 void begin(uint32_t background)
 {
     displayList::capture(frameWords, kFrameWords - 1);
+    curColor = 0xFFFFFFFFu;
+    curPointSize = 0xFFFF;
+    curLineWidth = 0xFFFF;
     API_CLEAR_COLOR(background);
     API_CLEAR(1, 1, 1);
     API_VERTEX_FORMAT(0);
 }
 
-void end()
+bool end()
 {
     uint32_t count = displayList::finish();
     if (count == 0)
-    {
-        // Overflow: show an empty frame rather than a broken one.
-        frameWords[0] = (2UL << 24);
-        frameWords[1] = CLEAR(1, 1, 1);
-        count = 2;
-    }
+        return false; // overflow: keep the old frame on screen, caller redraws simpler
     frameWords[count++] = FT_DISPLAY();
     while (!ready())
     {
@@ -103,6 +105,7 @@ void end()
     swapPending = true;
     swapAt = tmr->millis();
     words = count;
+    return true;
 }
 
 uint32_t lastWords()
@@ -112,6 +115,9 @@ uint32_t lastWords()
 
 void color(uint32_t rgb)
 {
+    if (rgb == curColor)
+        return;
+    curColor = rgb;
     API_COLOR(rgb);
 }
 
@@ -128,6 +134,22 @@ void rect(int16_t x0, int16_t y0, int16_t x1, int16_t y1)
     API_END();
 }
 
+void rectsBegin()
+{
+    API_BEGIN(RECTS);
+}
+
+void rectAdd(int16_t x0, int16_t y0, int16_t x1, int16_t y1)
+{
+    API_VERTEX2F(x0, y0);
+    API_VERTEX2F(x1, y1);
+}
+
+void rectsEnd()
+{
+    API_END();
+}
+
 void pointsBegin()
 {
     API_BEGIN(FTPOINTS);
@@ -135,7 +157,12 @@ void pointsBegin()
 
 void point(int16_t x, int16_t y, float radius)
 {
-    API_POINT_SIZE((uint16_t)(radius * 16.0f));
+    const uint16_t size = (uint16_t)(radius * 16.0f);
+    if (size != curPointSize)
+    {
+        curPointSize = size;
+        API_POINT_SIZE(size);
+    }
     API_VERTEX2F(x, y);
 }
 
@@ -146,7 +173,12 @@ void pointsEnd()
 
 void line(int16_t x0, int16_t y0, int16_t x1, int16_t y1, float width)
 {
-    API_LINE_WIDTH((uint16_t)(width * 16.0f));
+    const uint16_t w = (uint16_t)(width * 16.0f);
+    if (w != curLineWidth)
+    {
+        curLineWidth = w;
+        API_LINE_WIDTH(w);
+    }
     API_BEGIN(LINES);
     API_VERTEX2F(x0, y0);
     API_VERTEX2F(x1, y1);

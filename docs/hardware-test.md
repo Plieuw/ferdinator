@@ -1,4 +1,4 @@
-# Hardware test build — Ferdinator 0.3b
+# Hardware test build — Ferdinator 0.4b
 
 For the **original Polyend Tracker (MK66)** only. This is a stripped base
 firmware: the Tracker application is gone, the device boots straight into the
@@ -13,7 +13,7 @@ That is your way back.
 
 ## Flashing
 
-1. Download `PolyendTracker_FERD_0.3b.ptf` (artifact `ferdinator-firmware` of
+1. Download `PolyendTracker_FERD_0.4b.ptf` (artifact `ferdinator-firmware` of
    the latest green **Build Ferdinator** run, inside a zip).
 2. Copy it to `/Firmware/`.
 3. On the Tracker: **Config > Firmware > Firmware update**, pick the file.
@@ -31,14 +31,44 @@ Your Tracker projects and samples on the SD card are not touched.
 
 ## Drum screen
 
-Pads (row 1 = top):
+Left: the circle, one ring per instrument (outer = kick). Right: the page
+fields and the **step grid** of the selected instrument: 4 rows of 16 = one
+row per bar. In the grid:
 
-| Pads | Function |
+| Mark | Meaning |
 | :--- | :--- |
-| rows 1–2, columns 1–4 | KICK SNARE HIHAT CLAP / RIM TOMS CYMBAL PERC: hit + select. SHIFT + pad = alternate sound (open hat, high tom, crash, conga) |
-| rows 3–4, columns 1–4 | pattern length 1–8 bars |
-| columns 5–6 | row 1 HITS −/+, row 2 ROTATE −/+, row 3 LENGTH −/+, row 4 MUTE / EUCLID on-off |
-| columns 7–12 | distortion matrix of the selected instrument: DRIVE GAIN FOLD WARP FM CRUSH; bottom row subtle … top row maximum; press the lit pad again = off |
+| filled orange cell | gate from the Euclidean generator |
+| filled white cell | gate set by hand |
+| red top on a cell | accent |
+| cyan foot | alternate sound |
+| green corner | p-lock on that step |
+| small dash | no gate (dark red: Euclidean hit muted by hand) |
+| red frame / green frame | playhead / cursor |
+
+On the circle, accents are larger red dots.
+
+New patterns are **4 bars = 64 steps**.
+
+### Pads
+
+**Matrix layer (default)** — the whole 12 × 4 pad field is the distortion
+matrix of the selected instrument, as in the first objective:
+
+| Columns | 1–2 | 3–4 | 5–6 | 7–8 | 9–10 | 11–12 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| effect | DRIVE | GAIN | FOLD | WARP | FM | CRUSH |
+
+Row 1 (top) = subtle, row 4 (bottom) = maximum. Press the lit pad again to
+switch that effect off. The LEDs show each effect's level as a bar from the top.
+
+**Play layer** — hold **SHIFT**, or press **PERFORMANCE** to latch it:
+
+| | columns 1–8 | columns 9–12 |
+| :--- | :--- | :--- |
+| row 1 | play + select instruments 1–8 | HITS − / HITS + / ROTATE − / ROTATE + |
+| row 2 | the same with their alternate sound | LENGTH − / LENGTH + / EUCLID on-off |
+| row 3 | pattern length 1–8 bars | |
+| row 4 | mute 1–8 | |
 
 The pads are not velocity sensitive on the original Tracker; a pad hit uses
 the track's VELOCITY.
@@ -55,7 +85,7 @@ screen buttons; the encoder changes the selected field.
 | MASTER | BPM, MASTER LEVEL, VOLUME, BARS |
 | FILE | SYSTEM screen at the pattern slots |
 | CONFIG | SYSTEM screen (volume, slots, firmware switch) |
-| PERFORMANCE | mute mode on/off: instrument pads mute/unmute instead of playing |
+| PERFORMANCE | latch the play layer of the pads on/off |
 | INSTR / UP / DOWN | next / previous instrument (SHIFT+INSTR = previous) |
 | NOTE | alternate sound on the cursor step |
 | LEFT / RIGHT | step cursor; SHIFT: jump a bar |
@@ -89,7 +119,14 @@ FILE, PATTERN, PARAMS or screen button 8 returns.
   which was switched off. Now I2S goes straight to the DAC.
 - Buttons follow the Tracker's labels (table above).
 
-## Known limitations of 0.3b
+## New in 0.4b
+
+- 64 steps (4 bars) by default.
+- Step grid with gate, accent, alt and p-lock marks; clearer circle.
+- Whole pad field = distortion matrix (top row subtle); instruments on the
+  play layer (SHIFT / PERFORMANCE).
+
+## Known limitations of 0.4b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.

@@ -46,9 +46,15 @@ void initPattern(Pattern& p)
         defaultParams(i, t.params);
         clearTrackSteps(t);
     }
-    // Hats: closed offbeats from the generator, one manual open hat.
-    p.tracks[kHat].steps[14].flags = kStepOn | kStepAlt;
-    p.tracks[kHat].steps[14].velocity = 90;
+    // Default: 4 bars = 64 steps, generators stretched to keep the 1-bar feel.
+    setBars(p, 4);
+    // Hats: closed offbeats from the generator, a manual open hat closing each bar.
+    for (int bar = 0; bar < 4; bar++)
+    {
+        Step& s = p.tracks[kHat].steps[bar * kStepsPerBar + 14];
+        s.flags = kStepOn | kStepAlt;
+        s.velocity = 90;
+    }
 }
 
 bool isEuclidHit(const Track& t, int pos)
@@ -108,9 +114,10 @@ void setBars(Pattern& p, int bars)
         Track& t = p.tracks[i];
         if (t.length == oldLen)
         {
-            // Scale the generator with the pattern so density stays the same.
+            // Scale the hits with the pattern so the density stays the same.
+            // The rotation stays in steps: the rhythm repeats every
+            // length/hits steps, so a shift in steps keeps the same groove.
             t.euclidHits = (uint8_t)((t.euclidHits * newLen) / oldLen);
-            t.euclidRotate = (uint8_t)((t.euclidRotate * newLen) / oldLen);
             t.length = (uint8_t)newLen;
             if (t.euclidRotate >= t.length)
                 t.euclidRotate = 0;

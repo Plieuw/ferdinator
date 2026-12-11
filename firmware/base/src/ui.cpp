@@ -6,7 +6,7 @@
 //   VOL      step page:   velocity, probability, accent, alt of the cursor step
 //   MASTER   master page: BPM, MASTER LEVEL, VOLUME, BARS
 //   FILE     SYSTEM screen at the pattern slots;  CONFIG  SYSTEM screen
-//   PERFORMANCE  mute mode on/off (instrument pads mute instead of play)
+//   PERFORMANCE  latch the play layer of the pads (same as holding SHIFT)
 //   INSTR    next instrument (SHIFT: previous); UP/DOWN also change instrument
 //   NOTE     alternate sound (open hat, high tom, crash, conga) on the cursor step
 //   screen buttons 1-8: the eight fields of the page; encoder edits the field
@@ -16,9 +16,14 @@
 //   COPY copy the track's steps (SHIFT+COPY paste)
 //   PLAY play/stop   REC live record
 //
-// Pads (row 1 = top): rows 1-2 cols 1-4 instruments (SHIFT: alt sound);
-// rows 3-4 cols 1-4 bars 1-8; cols 5-6 HITS-/+ ROTATE-/+ LENGTH-/+ MUTE/EUCLID;
-// cols 7-12 distortion matrix (bottom row subtle .. top row maximum).
+// Pads, matrix layer (default): the whole 12 x 4 field is the distortion
+// matrix of the selected instrument. Columns 1-2 DRIVE, 3-4 GAIN, 5-6 FOLD,
+// 7-8 WARP, 9-10 FM, 11-12 CRUSH; row 1 (top) subtle .. row 4 maximum.
+// Pressing the lit level again switches that stage off.
+// Pads, play layer (hold SHIFT, or PERFORMANCE latches it), columns 1-8:
+//   row 1 play + select instruments 1-8, row 2 their alternate sound,
+//   row 3 pattern length 1-8 bars, row 4 mute 1-8;
+//   columns 9-12: HITS- HITS+ ROT- ROT+ / LEN- LEN+ EUCLID - .
 #include "ui.h"
 
 #include "AudioFerdinator.h"
@@ -132,7 +137,7 @@ Screen screen = kScreenDrum;
 uint8_t selected = fd::kKick;
 uint8_t page = kPagePattern;
 uint8_t slot = 1; // selected field of the page (0..7)
-bool muteMode = false;
+bool playLayer = false; // PERFORMANCE latch
 fd::Step clipboard[fd::kMaxSteps];
 uint8_t clipboardLength = 0;
 int16_t cursor = 0;
@@ -292,15 +297,15 @@ void fieldText(int f, char* name, char* value, float* bar, bool* locked)
 
 int ringWindow(int length, int focus, int* shown)
 {
-    if (length <= 32)
+    if (length <= 64)
     {
         *shown = length;
         return 0;
     }
     if (focus < 0)
         focus = 0;
-    const int first = (focus / 16) * 16;
-    *shown = (length - first) < 16 ? (length - first) : 16;
+    const int first = (focus / 64) * 64;
+    *shown = (length - first) < 64 ? (length - first) : 64;
     return first;
 }
 
@@ -338,7 +343,7 @@ void drawBottomLabels(const char* const* labels, int highlight)
     }
 }
 
-void drawCircle()
+void drawCircle(bool detail)
 {
     const fd::Pattern& p = pat();
     const fd::EngineStatus& st = ferdEngine.status();
@@ -357,45 +362,76 @@ void drawCircle()
         if (shown <= 0)
             continue;
         float dot = (sel ? 5.0f : 3.2f);
-        const float room = 6.2831853f * radius / shown * 0.38f;
+        const float room = 6.2831853f * radius / shown * 0.42f;
         if (room < dot)
-            dot = room < 1.5f ? 1.5f : room;
+            dot = room < 1.4f ? 1.4f : room;
 
-        gfx::pointsBegin();
+        // Drawn in passes by kind, so colour and size are set once per pass:
+        // a frame only holds ~2040 words.
+        enum Kind : uint8_t
+        {
+            kEmpty,
+            kOff,
+            kEuclidHit,
+            kManualHit,
+            kAltHit,
+            kAccentHit,
+            kMutedHit,
+            kPlayNow,
+            kKinds
+        };
+        static const uint32_t kKindColor[kKinds] = { 0, kMuted, kEuclid, 0, kAlt, kAccent, kMuted, kPlayhead };
+        uint8_t kinds[64];
         for (int i = 0; i < shown; i++)
         {
             const int step = first + i;
             const fd::Step& s = tr.steps[step];
-            const bool plays = fd::stepPlays(tr, step);
-            const bool euclid = fd::isEuclidHit(tr, step);
-            uint32_t c;
-            float size = dot;
-            if (plays)
-            {
-                if (tr.mute)
-                    c = kMuted;
-                else if (s.flags & fd::kStepAccent)
-                    c = kAccent;
-                else if (s.flags & fd::kStepAlt)
-                    c = kAlt;
-                else if ((s.flags & fd::kStepOn) && !euclid)
-                    c = sel ? kWhite : kHit;
-                else
-                    c = kEuclid;
-            }
-            else
-            {
-                c = (euclid && (s.flags & fd::kStepOff)) ? kMuted : (sel ? kRing : kDim);
-                size = dot * 0.5f;
-            }
+            Kind k;
             if (step == play)
+                k = kPlayNow;
+            else if (fd::stepPlays(tr, step))
+                k = tr.mute ? kMutedHit
+                            : (s.flags & fd::kStepAccent)
+                                ? kAccentHit
+                                : (s.flags & fd::kStepAlt) ? kAltHit
+                                                           : ((s.flags & fd::kStepOn) && !fd::isEuclidHit(tr, step)) ? kManualHit
+                                                                                                                       : kEuclidHit;
+            else
+                k = (s.flags & fd::kStepOff) && fd::isEuclidHit(tr, step) ? kOff : kEmpty;
+            kinds[i] = k;
+        }
+        gfx::pointsBegin();
+        for (int k = 0; k < kKinds; k++)
+        {
+            if (k == kEmpty && !detail && !sel)
+                continue; // simplified frame: empty steps only on the selected ring
+            uint32_t c = kKindColor[k];
+            float size = dot;
+            if (k == kEmpty || k == kOff)
             {
-                c = kPlayhead;
-                size = dot * 1.4f;
+                size = dot * 0.45f;
+                if (k == kEmpty)
+                    c = sel ? kRing : kDim;
             }
-            const float a = -1.5707963f + 6.2831853f * (float)i / shown;
-            gfx::color(c);
-            gfx::point((int16_t)(cx + cosf(a) * radius), (int16_t)(cy + sinf(a) * radius), size);
+            if (k == kManualHit)
+                c = sel ? kWhite : kHit;
+            if (k == kAccentHit)
+                size = dot * 1.35f;
+            if (k == kPlayNow)
+                size = dot * 1.4f;
+            bool started = false;
+            for (int i = 0; i < shown; i++)
+            {
+                if (kinds[i] != k)
+                    continue;
+                if (!started)
+                {
+                    gfx::color(c);
+                    started = true;
+                }
+                const float a = -1.5707963f + 6.2831853f * (float)i / shown;
+                gfx::point((int16_t)(cx + cosf(a) * radius), (int16_t)(cy + sinf(a) * radius), size);
+            }
         }
         gfx::pointsEnd();
 
@@ -438,8 +474,10 @@ void drawPanel()
     gfx::color(kText);
     gfx::text(x0 + 4, 66, gfx::kSmall, gfx::kCenterY, buf);
 
-    gfx::color(muteMode ? kAccent : kEuclid);
-    gfx::text(x0 + 4, 90, gfx::kMedium, gfx::kCenterY, muteMode ? "MUTE MODE" : kPageNames[page]);
+    gfx::color(kEuclid);
+    gfx::text(x0 + 4, 90, gfx::kMedium, gfx::kCenterY, kPageNames[page]);
+    gfx::color((playLayer || shift) ? kGreen : kTextDim);
+    gfx::text(x1 - 4, 90, gfx::kSmall, gfx::kCenterY | gfx::kRight, (playLayer || shift) ? "PADS: PLAY" : "PADS: FX MATRIX");
 
     const int16_t top = 106, rowH = 26;
     for (int i = 0; i < 8; i++)
@@ -467,28 +505,88 @@ void drawPanel()
         gfx::text(x1 - 4, (int16_t)(y + rowH / 2), gfx::kMedium, gfx::kCenterY | gfx::kRight, value);
     }
 
-    const int16_t my = (int16_t)(top + 8 * rowH + 4);
-    const int16_t cellW = (x1 - x0 - 8) / fd::kDistTypeCount;
-    for (int d = 0; d < fd::kDistTypeCount; d++)
+    // Step grid of the selected track: 4 rows of 16 = one row per bar.
+    // Gate = filled cell (orange: Euclid, white: manual), accent = red cap,
+    // alt sound = cyan foot, p-lock = green corner, playhead = red frame,
+    // cursor = green frame.
+    const fd::EngineStatus& st = ferdEngine.status();
+    const int play = st.playing ? st.trackPos[selected] : -1;
+    const int first = tr.length > 64 ? (cursor / 64) * 64 : 0;
+    const int16_t gy = (int16_t)(top + 8 * rowH + 4);
+    const int16_t cw = 19, ch = 25;
+    const int16_t gx = (int16_t)(x0 + 4);
+    auto cellX = [&](int i) { return (int16_t)(gx + (i % 16) * cw + ((i % 16) / 4) * 2); };
+    auto cellY = [&](int i) { return (int16_t)(gy + (i / 16) * ch); };
+    const int count = (tr.length - first) < 64 ? (tr.length - first) : 64;
+
+    // Pass 1: gates (by colour), empty steps and Euclid hits muted by hand.
+    // Pass 2: accent caps, alt feet, p-lock corners. All in one RECTS batch.
+    gfx::rectsBegin();
+    for (int pass = 0; pass < 6; pass++)
     {
-        const int16_t x = (int16_t)(x0 + 4 + d * cellW);
-        const int lvl = tr.dist[d];
-        gfx::color(lvl ? kEuclid : kTextDim);
-        gfx::text((int16_t)(x + cellW / 2), (int16_t)(my + 6), gfx::kSmall, gfx::kCenter, fd::distName(d));
-        for (int l = 1; l <= fd::kDistLevels; l++)
+        bool started = false;
+        for (int i = 0; i < count; i++)
         {
-            const int16_t y = (int16_t)(my + 16 + (fd::kDistLevels - l) * 9);
-            gfx::color(l <= lvl ? kEuclid : kDim);
-            gfx::rect((int16_t)(x + 4), y, (int16_t)(x + cellW - 4), (int16_t)(y + 6));
+            const int step = first + i;
+            const fd::Step& s = tr.steps[step];
+            const bool plays = fd::stepPlays(tr, step);
+            const bool euclid = fd::isEuclidHit(tr, step);
+            const bool manual = (s.flags & fd::kStepOn) && !euclid;
+            bool lock = false;
+            for (int k = 0; k < fd::kParamCount; k++)
+                lock = lock || s.lock[k] != fd::kNoLock;
+            bool draw = false;
+            uint32_t c = 0;
+            const int16_t x = cellX(i), y = cellY(i);
+            int16_t ax = (int16_t)(x + 1), ay = (int16_t)(y + 1), bx = (int16_t)(x + cw - 3), by = (int16_t)(y + ch - 3);
+            switch (pass)
+            {
+            case 0: draw = plays && !manual; c = tr.mute ? kMuted : kEuclid; break;
+            case 1: draw = plays && manual; c = tr.mute ? kMuted : kWhite; break;
+            case 2:
+                draw = !plays;
+                c = (euclid && (s.flags & fd::kStepOff)) ? kMuted : kDim;
+                ax = (int16_t)(x + 6);
+                ay = (int16_t)(y + ch / 2 - 3);
+                bx = (int16_t)(x + cw - 8);
+                by = (int16_t)(y + ch / 2 + 1);
+                break;
+            case 3: draw = plays && (s.flags & fd::kStepAccent); c = kAccent; by = (int16_t)(y + 6); break;
+            case 4: draw = plays && (s.flags & fd::kStepAlt); c = kAlt; ay = (int16_t)(y + ch - 8); break;
+            case 5: draw = lock; c = kGreen; ax = (int16_t)(x + cw - 7); ay = (int16_t)(y + ch - 7); break;
+            }
+            if (!draw)
+                continue;
+            if (pass == 2 || !started)
+            {
+                gfx::color(c); // pass 2 mixes two colours; gfx skips repeats
+                started = true;
+            }
+            gfx::rectAdd(ax, ay, bx, by);
         }
+    }
+    gfx::rectsEnd();
+
+    for (int which = 0; which < 2; which++)
+    {
+        const int step = which == 0 ? play : cursor;
+        if (step < first || step >= first + count)
+            continue;
+        const int16_t x = cellX(step - first), y = cellY(step - first);
+        const int16_t r = (int16_t)(x + cw - 2), b2 = (int16_t)(y + ch - 2);
+        gfx::color(which == 0 ? kPlayhead : kGreen);
+        gfx::line(x, y, r, y, 1.0f);
+        gfx::line(r, y, r, b2, 1.0f);
+        gfx::line(r, b2, x, b2, 1.0f);
+        gfx::line(x, b2, x, y, 1.0f);
     }
 }
 
-void drawDrum()
+void drawDrum(bool detail)
 {
     gfx::begin(kBg);
     drawHeader("FERDINATOR");
-    drawCircle();
+    drawCircle(detail);
     drawPanel();
     static char labels[8][16];
     static const char* ptrs[8];
@@ -504,6 +602,17 @@ void drawDrum()
             hl = i;
     }
     drawBottomLabels(ptrs, hl);
+    if (gfx::end())
+        return;
+    if (detail)
+    {
+        drawDrum(false); // too many words for one frame: draw it lighter
+        return;
+    }
+    gfx::begin(kBg);
+    drawHeader("FERDINATOR");
+    gfx::color(kAccent);
+    gfx::text(400, 240, gfx::kMedium, gfx::kCenter, "display list full - simplify the pattern view");
     gfx::end();
 }
 
@@ -577,39 +686,47 @@ void drawSystem()
 }
 
 // ---------------------------------------------------------------- pads
+bool padsPlayLayer()
+{
+    return playLayer || shift;
+}
+
 void refreshLeds()
 {
     const fd::Track& tr = track();
     const uint32_t now = timer->millis();
+    const bool play = padsPlayLayer();
     for (int pad = 0; pad < kPadCount; pad++)
     {
         const int row = pad / kPadCols, col = pad % kPadCols;
         uint8_t level = kLedOff;
-        if (col < 4 && row < 2)
+        if (!play)
         {
-            const int inst = row * 4 + col;
-            if ((int32_t)(flashUntil[inst] - now) > 0)
-                level = kLedBright;
-            else if (inst == selected)
-                level = kLedMid;
-            else
-                level = pat().tracks[inst].mute ? kLedOff : kLedDim;
-        }
-        else if (col < 4)
-        {
-            const int bars = (row - 2) * 4 + col + 1;
-            level = bars <= pat().bars ? (bars == pat().bars ? kLedMid : kLedDim) : kLedOff;
-        }
-        else if (col < 6)
-        {
-            level = row == 3 ? ((col == 4 ? tr.mute : tr.euclidOn) ? kLedMid : kLedDim) : kLedDim;
-        }
-        else
-        {
-            const int intensity = fd::kDistLevels - row;
-            const int lvl = tr.dist[col - 6];
+            // Matrix: the active level of each effect bright, the levels below it dim.
+            const int lvl = tr.dist[col / 2];
+            const int intensity = row + 1; // row 1 (top) = subtle
             level = lvl == intensity ? kLedBright : (lvl > intensity ? kLedDim : kLedOff);
         }
+        else if (col < 8)
+        {
+            const fd::Track& t = pat().tracks[col];
+            switch (row)
+            {
+            case 0:
+            case 1:
+                if ((int32_t)(flashUntil[col] - now) > 0)
+                    level = kLedBright;
+                else
+                    level = col == selected ? kLedMid : kLedDim;
+                break;
+            case 2: level = col + 1 <= pat().bars ? (col + 1 == pat().bars ? kLedMid : kLedDim) : kLedOff; break;
+            default: level = t.mute ? kLedOff : kLedDim; break;
+            }
+        }
+        else if (row == 0 || (row == 1 && col < 10))
+            level = kLedDim;
+        else if (row == 1 && col == 10)
+            level = tr.euclidOn ? kLedMid : kLedDim;
         if (ledCache[pad] != level)
         {
             ledCache[pad] = level;
@@ -850,7 +967,7 @@ void update()
         dirty = false;
         lastFrameAt = now;
         if (screen == kScreenDrum)
-            drawDrum();
+            drawDrum(true);
         else
             drawSystem();
     }
@@ -911,8 +1028,8 @@ void onButton(uint8_t b, uint8_t state)
         sysItem = kSysSlot;
         break;
     case btn::kPerformance:
-        muteMode = !muteMode;
-        say(muteMode ? "MUTE MODE: PADS MUTE" : "MUTE MODE OFF");
+        playLayer = !playLayer;
+        say(playLayer ? "PADS: PLAY LAYER" : "PADS: FX MATRIX");
         break;
     case btn::kInstr: selectInstrument((selected + (shift ? fd::kInstrumentCount - 1 : 1)) % fd::kInstrumentCount); break;
     case btn::kUp: selectInstrument(selected - 1); break;
@@ -980,64 +1097,77 @@ void onPad(uint8_t pad, bool pressed)
         return;
     dirty = true;
     const int row = pad / kPadCols, col = pad % kPadCols;
-
-    if (col < 4 && row < 2)
-    {
-        // The original Tracker's pads are not velocity sensitive: use the track velocity.
-        const int inst = row * 4 + col;
-        fd::Track& t = pat().tracks[inst];
-        if (muteMode)
-        {
-            t.mute = !t.mute;
-            return;
-        }
-        ferdEngine.trigger(inst, t.velocity * (1.0f / 127.0f), shift);
-        if (rec && ferdEngine.status().playing)
-        {
-            const int p = ferdEngine.status().trackPos[inst];
-            if (p >= 0 && p < t.length)
-            {
-                fd::Step& s = t.steps[p];
-                s.flags = (uint8_t)((s.flags & ~fd::kStepOff) | fd::kStepOn | (shift ? fd::kStepAlt : 0));
-            }
-        }
-        selectInstrument(inst);
-        return;
-    }
-    if (col < 4)
-    {
-        fd::setBars(pat(), (row - 2) * 4 + col + 1);
-        if (cursor >= track().length)
-            cursor = 0;
-        return;
-    }
     fd::Track& t = track();
-    if (col < 6)
+
+    if (!padsPlayLayer())
     {
-        const int dir = col == 4 ? -1 : 1;
+        // Distortion matrix of the selected instrument.
+        const int type = col / 2;
+        const int intensity = row + 1; // top row subtle .. bottom row maximum
+        t.dist[type] = (uint8_t)(t.dist[type] == intensity ? 0 : intensity);
+        char msg[32];
+        if (t.dist[type])
+            snprintf(msg, sizeof(msg), "%s %s  %s %d", kShortNames[selected], fd::instrumentName(selected),
+                     fd::distName(type), t.dist[type]);
+        else
+            snprintf(msg, sizeof(msg), "%s %s  %s OFF", kShortNames[selected], fd::instrumentName(selected),
+                     fd::distName(type));
+        say(msg);
+        return;
+    }
+
+    if (col < 8)
+    {
+        const int inst = col;
+        fd::Track& it = pat().tracks[inst];
         switch (row)
         {
-        case 0: editField(kFieldHits, dir); break;
-        case 1: editField(kFieldRotate, dir); break;
-        case 2: editField(kFieldLength, dir); break;
+        case 0:
+        case 1:
+        {
+            // The original Tracker's pads are not velocity sensitive: use the track velocity.
+            const bool alt = row == 1;
+            ferdEngine.trigger(inst, it.velocity * (1.0f / 127.0f), alt);
+            if (rec && ferdEngine.status().playing)
+            {
+                const int p = ferdEngine.status().trackPos[inst];
+                if (p >= 0 && p < it.length)
+                {
+                    fd::Step& s = it.steps[p];
+                    s.flags = (uint8_t)((s.flags & ~fd::kStepOff) | fd::kStepOn | (alt ? fd::kStepAlt : 0));
+                }
+            }
+            selectInstrument(inst);
+            break;
+        }
+        case 2:
+            fd::setBars(pat(), inst + 1);
+            if (cursor >= track().length)
+                cursor = 0;
+            break;
         default:
-            if (col == 4)
-                t.mute = !t.mute;
-            else
-                t.euclidOn = !t.euclidOn;
+            it.mute = !it.mute;
+            say(it.mute ? "MUTED" : "UNMUTED");
             break;
         }
         return;
     }
-    const int type = col - 6;
-    const int intensity = fd::kDistLevels - row;
-    t.dist[type] = (uint8_t)(t.dist[type] == intensity ? 0 : intensity);
-    char msg[24];
-    if (t.dist[type])
-        snprintf(msg, sizeof(msg), "%s %d", fd::distName(type), t.dist[type]);
-    else
-        snprintf(msg, sizeof(msg), "%s OFF", fd::distName(type));
-    say(msg);
+
+    // Columns 9-12: Euclid controls of the selected track.
+    if (row == 0)
+    {
+        if (col < 10)
+            editField(kFieldHits, col == 8 ? -1 : 1);
+        else
+            editField(kFieldRotate, col == 10 ? -1 : 1);
+    }
+    else if (row == 1)
+    {
+        if (col < 10)
+            editField(kFieldLength, col == 8 ? -1 : 1);
+        else if (col == 10)
+            t.euclidOn = !t.euclidOn;
+    }
 }
 
 void onEncoder(int16_t delta)

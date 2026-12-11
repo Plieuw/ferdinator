@@ -55,6 +55,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Screens fit the display list (UI on fake hardware)
+        run: make -C test fw-frame
+
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:

@@ -94,7 +94,7 @@ All implementation decisions must be checked against the actual CE source tree a
 
 ---
 
-## Status: stripped base firmware (0.3b)
+## Status: stripped base firmware (0.4b)
 
 The Tracker application is removed: Ferdinator runs as its own firmware on
 Polyend's unchanged low-level layer for the original Tracker (boot, audio,
@@ -106,8 +106,9 @@ from `/Firmware/`; the recovery pinhole keeps working as always.
 - `dsp/` — eight synthesized voices, six-stage distortion chain per
   instrument, 1–8 bar Euclidean + manual sequencer (probability, velocity,
   accent, swing, p-locks). Host tests: `make -C test`.
-- `firmware/base/` — the application: drum screen with the circular view,
-  pad map and distortion matrix; SYSTEM screen with volume, 8 pattern slots
+- `firmware/base/` — the application: drum screen with the circular view and
+  a 64-step grid (gate, accent), the whole pad field as distortion matrix
+  (instruments on a SHIFT/PERFORMANCE play layer); SYSTEM screen with volume, 8 pattern slots
   on the SD card, session save at power-off, firmware switcher.
 - Build: `tools/build_firmware.sh` (GNU Arm GCC 10.3) or download the `.ptf`
   from the **Build Ferdinator** GitHub Actions run.

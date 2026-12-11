@@ -215,7 +215,11 @@ static void testTiming()
     e.init();
     Pattern& p = e.pattern();
     for (int i = 0; i < kInstrumentCount; i++)
+    {
         p.tracks[i].euclidOn = 0;
+        p.tracks[i].length = 16;
+        clearTrackSteps(p.tracks[i]);
+    }
     p.tracks[kKick].steps[0].flags = kStepOn;
     p.tracks[kKick].steps[8].flags = kStepOn;
     e.setBpm(120.0f);
@@ -240,7 +244,10 @@ static void testTiming()
     s.init();
     Pattern& q = s.pattern();
     for (int i = 0; i < kInstrumentCount; i++)
+    {
         q.tracks[i].euclidOn = 0;
+        clearTrackSteps(q.tracks[i]);
+    }
     q.tracks[kRim].steps[1].flags = kStepOn;
     q.tracks[kRim].swing = 100;
     s.setBpm(120.0f);
@@ -284,9 +291,16 @@ static void testPatternValidation()
     Pattern p;
     initPattern(p);
     CHECK(validatePattern(p), "default pattern invalid");
-    setBars(p, 4);
-    CHECK(p.tracks[kKick].length == 64 && p.tracks[kKick].euclidHits == 16, "setBars scaling");
-    CHECK(validatePattern(p), "4-bar pattern invalid");
+    CHECK(p.bars == 4 && p.tracks[kKick].length == 64, "default is 4 bars / 64 steps");
+    // Default groove keeps its 1-bar feel over 64 steps.
+    for (int i = 0; i < 64; i++)
+    {
+        CHECK(stepPlays(p.tracks[kKick], i) == (i % 4 == 0), "kick step %d", i);
+        CHECK(stepPlays(p.tracks[kSnare], i) == (i % 16 == 4 || i % 16 == 12), "snare step %d", i);
+    }
+    setBars(p, 8);
+    CHECK(p.tracks[kKick].length == 128 && p.tracks[kKick].euclidHits == 32, "setBars scaling");
+    CHECK(validatePattern(p), "8-bar pattern invalid");
     p.tracks[2].params[1] = NAN;
     CHECK(!validatePattern(p), "NaN param accepted");
     initPattern(p);

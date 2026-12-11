@@ -26,12 +26,16 @@ constexpr uint16_t kRight = 2048;
 void init(DisplayDriver* driver, Timer* timer);
 bool ready();          // false while the previous frame waits for its swap
 void begin(uint32_t background);
-void end();            // sends the frame
+bool end();            // sends the frame; false = it did not fit (nothing sent)
 uint32_t lastWords();  // size of the last frame (debug)
 
 void color(uint32_t rgb);
 void text(int16_t x, int16_t y, int16_t font, uint16_t options, const char* s);
 void rect(int16_t x0, int16_t y0, int16_t x1, int16_t y1);
+// Batched rectangles: 2 words each instead of 4 (colour changes allowed in between).
+void rectsBegin();
+void rectAdd(int16_t x0, int16_t y0, int16_t x1, int16_t y1);
+void rectsEnd();
 void pointsBegin();
 void point(int16_t x, int16_t y, float radius);
 void pointsEnd();
