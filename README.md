@@ -91,3 +91,29 @@ After the first hardware test, complete Clap, Rim, Toms, Cymbal, and Percussion,
 - [Polyend Tracker CE](https://github.com/polyend/tracker-ce)
 
 All implementation decisions must be checked against the actual CE source tree and the original Tracker hardware constraints before being treated as complete.
+
+---
+
+## Status: stripped base firmware (0.9b)
+
+The Tracker application is removed: Ferdinator runs as its own firmware on
+Polyend's unchanged low-level layer for the original Tracker (boot, audio,
+pads, SD card, display, bootloader). It boots straight into the drum machine
+and has a **firmware switcher** (CONFIG → SYSTEM screen) to flash any `.ptf`
+from `/Firmware/`; the recovery pinhole keeps working as always.
+**Nothing has run on a Tracker yet.**
+
+- `dsp/` — TR-909 kit: hats and cymbals from the original 909 ROM samples
+  (built in, `firmware/samples/909`), the rest as component models (`dsp/nh`, from
+  Plieuw/nanohardcore), six-stage distortion chain per instrument with
+  component-level Boss SD-1, Mackie 1202 gain and Boss OD-1 stages, Sherman Filterbank 2 on the master, 1–8 bar Euclidean + manual sequencer (probability, velocity,
+  accent, swing, p-locks). Host tests: `make -C test`.
+- `firmware/base/` — the application: drum screen with the circular view and
+  a 64-step grid (gate, accent), the whole pad field as distortion matrix
+  (instruments on a SHIFT/PERFORMANCE play layer); SYSTEM screen with volume, 8 pattern slots
+  on the SD card, session save at power-off, firmware switcher.
+- Build: `tools/build_firmware.sh` (GNU Arm GCC 10.3) or download the `.ptf`
+  from the **Build Ferdinator** GitHub Actions run.
+
+See [`docs/hardware-test.md`](docs/hardware-test.md) (flashing, going back,
+controls, checklist) and [`docs/architecture.md`](docs/architecture.md).
