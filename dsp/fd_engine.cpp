@@ -8,7 +8,6 @@ namespace fd
 void Engine::init(Pattern* storage)
 {
     pat = storage;
-    driveInitTables(); // 12AX7 load line, once (not in the audio interrupt)
     kit.init();
     sherman_init(&sherman, kSampleRate);
     // Cutoff ceiling on the 180 MHz MK66: the switched-capacitor clock runs at

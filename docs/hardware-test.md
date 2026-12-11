@@ -1,4 +1,4 @@
-# Hardware test build — Ferdinator 0.6b
+# Hardware test build — Ferdinator 0.7b
 
 For the **original Polyend Tracker (MK66)** only. This is a stripped base
 firmware: the Tracker application is gone, the device boots straight into the
@@ -13,7 +13,7 @@ That is your way back.
 
 ## Flashing
 
-1. Download `PolyendTracker_FERD_0.6b.ptf` (artifact `ferdinator-firmware` of
+1. Download `PolyendTracker_FERD_0.7b.ptf` (artifact `ferdinator-firmware` of
    the latest green **Build Ferdinator** run, inside a zip).
 2. Copy it to `/Firmware/`.
 3. On the Tracker: **Config > Firmware > Firmware update**, pick the file.
@@ -56,7 +56,7 @@ matrix of the selected instrument, as in the first objective:
 
 | Columns | 1–2 | 3–4 | 5–6 | 7–8 | 9–10 | 11–12 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| effect | SD-1 | MACKIE | FOLD | TUBE | FM | CRUSH |
+| effect | SD-1 | MACKIE | FOLD | OD-1 | FM | CRUSH |
 
 Row 1 (top) = subtle, row 4 (bottom) = maximum. Press the lit pad again to
 switch that effect off. The LEDs show each effect's level as a bar from the top.
@@ -80,7 +80,7 @@ screen buttons; the encoder changes the selected field.
 | :--- | :--- |
 | PATTERN | rhythm page: LENGTH HITS ROTATE EUCLID PROB SWING BARS BPM |
 | PARAMS | sound page: LEVEL TUNE DECAY TONE CHAR PAN VELOCITY ACCENT |
-| FX | press repeatedly: DISTORTION (SD-1 MACKIE FOLD TUBE FM CRUSH, 0–4, same as the pads) → SHERMAN 1 → SHERMAN 2 |
+| FX | press repeatedly: DISTORTION (SD-1 MACKIE FOLD OD-1 FM CRUSH, 0–4, same as the pads) → SHERMAN 1 → SHERMAN 2 |
 | VOL | step page: velocity, probability, accent and alt sound of the cursor step |
 | MASTER | BPM, MASTER LEVEL, VOLUME, BARS |
 | FILE | SYSTEM screen at the pattern slots |
@@ -156,7 +156,14 @@ FILE, PATTERN, PARAMS or screen button 8 returns.
   Grid conduction is a simplified soft clamp.
 - Levels 1–4 are calibrated so a full-scale hit peaks around the dry level.
 
-## Known limitations of 0.6b
+## New in 0.7b
+
+- **OD-1** replaces TUBE: the Boss OD-1 clipping amp, same component model
+  as the SD-1 (it is its predecessor) plus the RC3403A crossover distortion
+  and a fixed output low-pass instead of TONE. OD-1 values that differ from
+  the SD-1 are assumed; with an OD-1 schematic they can be made exact.
+
+## Known limitations of 0.7b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.

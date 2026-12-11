@@ -9,12 +9,12 @@
 //   swing limit at the 9 V rails. TONE is a one-pole low-pass at a fixed
 //   middle position (values ASSUMED, not from a schematic).
 //
-// Tube12AX7: a 12AX7 common-cathode gain stage, B+ 250 V, Ra 100k, Rk 1.5k
-//   bypassed by 22 uF (fixed bias), Koren triode model (mu 100, ex 1.4,
-//   kg1 1060, kp 600, kvb 300). The load line is solved once at init into a
-//   table Vp(Vgk), so per sample it is an interpolation. Grid conduction above
-//   0 V through the 68k grid stopper is approximated by a soft clamp
-//   (SIMPLIFIED). Miller capacitance is left out.
+// BossOD1: the Boss OD-1 OverDrive, the SD-1's predecessor with the same
+//   clipping amp (asymmetric diodes in the loop of a non-inverting op-amp), but
+//   on an RC3403A quad op-amp: its class-B output stage adds a little crossover
+//   distortion around zero, it has no TONE control, only a fixed low-pass after
+//   the clipper. Component values of the OD-1 that differ from the SD-1 are
+//   ASSUMED (gain leg, output filter); treat it as an informed approximation.
 #pragma once
 
 #include <stdint.h>
@@ -22,40 +22,28 @@
 namespace fd
 {
 
-// Solves the 12AX7 load line into a table. Call once outside the audio interrupt
-// (Engine::init does); it takes a moment in double precision.
-void driveInitTables();
-
-struct BossSD1
+struct BossDrive
 {
-    void init();
+    enum Model : uint8_t
+    {
+        kSD1,
+        kOD1
+    };
+    void init(Model m);
     void setLevel(int level); // 1..4: DRIVE pot from low to fully up
     float process(float x);   // x: +-1 full scale = +-1 V into the pedal
 
   private:
+    Model model = kSD1;
     float rf = 100e3f;  // DRIVE pot + fixed part
     float gl = 0.0f;    // gain-leg capacitor history
     float il = 0.0f;
     float vd = 0.0f;    // feedback voltage (out - in-)
-    float ic = 0.0f;    // 51 pF current history
-    float tone = 0.0f;  // tone low-pass state
+    float ic = 0.0f;    // feedback capacitor current history
+    float tone = 0.0f;  // output low-pass state
     float aTone = 0.5f;
     float inScale = 0.5f;
     float outScale = 1.0f;
-    int current = -1;
-};
-
-struct Tube12AX7
-{
-    void init();
-    void setLevel(int level); // 1..4: signal at the grid from small to hard
-    float process(float x);
-
-  private:
-    float gin = 1.0f;   // volts at the grid per full scale
-    float norm = 0.01f; // plate swing -> full scale
-    float dc = 0.0f;    // output coupling (C 22n into 1M) state
-    float dcx = 0.0f;
     int current = -1;
 };
 

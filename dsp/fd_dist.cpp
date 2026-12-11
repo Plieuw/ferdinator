@@ -5,7 +5,7 @@ namespace fd
 
 namespace
 {
-const char* const kDistNames[kDistTypeCount] = { "SD-1", "MACKIE", "FOLD", "TUBE", "FM", "CRUSH" };
+const char* const kDistNames[kDistTypeCount] = { "SD-1", "MACKIE", "FOLD", "OD-1", "FM", "CRUSH" };
 
 inline float floorf_(float x)
 {
@@ -46,8 +46,8 @@ float DistChain::process(float x)
         envFollow.setCutoff(120.0f);
         dcBlock.setCutoff(18.0f);
         mackie.init();
-        sd1.init();
-        tube.init();
+        sd1.init(BossDrive::kSD1);
+        od1.init(BossDrive::kOD1);
         configured = true;
     }
 
@@ -104,14 +104,14 @@ float DistChain::process(float x)
         x = 1.0f - 4.0f * absf(f - 0.5f);
     }
 
-    // 4. Tube: 12AX7 common-cathode stage, component model (load line table).
+    // 4. Boss OD-1 clipping amp, component model.
     if (a[kShape] > 0.0f)
     {
         if (level[kShape])
-            tubeLevel = level[kShape] > kDistLevels ? kDistLevels : level[kShape];
-        tube.setLevel(tubeLevel);
-        const float wet = tube.process(x);
-        float mix = a[kShape] * kDistLevels / tubeLevel;
+            odLevel = level[kShape] > kDistLevels ? kDistLevels : level[kShape];
+        od1.setLevel(odLevel);
+        const float wet = od1.process(x);
+        float mix = a[kShape] * kDistLevels / odLevel;
         if (mix > 1.0f)
             mix = 1.0f;
         x += (wet - x) * mix;

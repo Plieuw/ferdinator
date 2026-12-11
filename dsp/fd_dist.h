@@ -37,9 +37,9 @@ struct DistChain
 
   private:
     Smooth amt[kDistTypeCount];
-    BossSD1 sd1;       // DRIVE stage: Boss SD-1 clipping amp, component model
-    Tube12AX7 tube;    // TUBE stage: 12AX7 gain stage, component model
-    uint8_t driveLevel = 1, tubeLevel = 1;
+    BossDrive sd1;     // column 1: Boss SD-1 clipping amp, component model
+    BossDrive od1;     // column 4: Boss OD-1 clipping amp, component model
+    uint8_t driveLevel = 1, odLevel = 1;
     MackieGain mackie; // GAIN stage: Mackie 1202 preamp + GAIN amp, component model
     uint8_t gainLevel = 1;
     OnePole envFollow;
