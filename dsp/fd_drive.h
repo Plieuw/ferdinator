@@ -5,8 +5,10 @@
 //   unity, ~720 Hz corner: the mid hump), feedback DRIVE 1M(A) || 51 pF ||
 //   asymmetric clipping diodes in the loop (two 1SS133 in series one way, one
 //   the other way: the SD-1's even harmonics). Ideal op-amp, trapezoidal
-//   capacitor companions, Newton on the feedback voltage every sample, soft
-//   swing limit at the 9 V rails. TONE is a one-pole low-pass at a fixed
+//   capacitor companions; "chip" form: the diode/DRIVE feedback is solved once
+//   at start-up into a table over the log of the loop current (the 51 pF becomes
+//   a one-pole on that current), so a sample costs a table look-up instead of a
+//   Newton solve. Soft swing limit at the 9 V rails. TONE is a one-pole low-pass at a fixed
 //   middle position (values ASSUMED, not from a schematic).
 //
 // BossOD1: the Boss OD-1 OverDrive, the SD-1's predecessor with the same
@@ -29,6 +31,7 @@ struct BossDrive
         kSD1,
         kOD1
     };
+    static void buildTables(); // once, outside the audio interrupt (Engine::init)
     void init(Model m);
     void setLevel(int level); // 1..4: DRIVE pot from low to fully up
     float process(float x);   // x: +-1 full scale = +-1 V into the pedal
@@ -38,8 +41,9 @@ struct BossDrive
     float rf = 100e3f;  // DRIVE pot + fixed part
     float gl = 0.0f;    // gain-leg capacitor history
     float il = 0.0f;
-    float vd = 0.0f;    // feedback voltage (out - in-)
-    float ic = 0.0f;    // feedback capacitor current history
+    float iF = 0.0f;    // loop current after the 51 pF pole
+    float aF = 1.0f;
+    const float* table = nullptr;
     float tone = 0.0f;  // output low-pass state
     float aTone = 0.5f;
     float inScale = 0.5f;

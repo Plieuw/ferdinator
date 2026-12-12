@@ -12,10 +12,7 @@
 #include "fd_pattern.h"
 #include "fd_voices.h"
 
-extern "C"
-{
-#include "nh/sherman.h"
-}
+#include "fd_sherman.h"
 
 namespace fd
 {
@@ -83,16 +80,28 @@ class Engine
     void push(const Command& c);
     void drainQueue();
 
-    void startVoice(int inst, const float* params, float velocity, bool alt);
-    void onStep();
+    // Hits of the current block, applied sample-accurately in the voice loops.
+    struct Hit
+    {
+        int16_t offset;
+        uint8_t inst;
+        TriggerInfo info;
+    };
+    static constexpr int kMaxHits = 48;
+    Hit hits[kMaxHits];
+    int hitCount = 0;
+    int blockN = kBlockSize;
+    void addHit(int offset, int inst, const float* params, float velocity, bool alt);
+    void applyHit(int inst, const TriggerInfo& t);
+    void onStep(int offset);
 
     Pattern* pat = nullptr;
     EngineStatus stat;
 
     Kit kit;
 
-    // Sherman Filterbank 2 on the master (component model from nanohardcore).
-    Sherman sherman;
+    // Sherman Filterbank 2 on the master (chip form of the nanohardcore model).
+    ShermanChip sherman;
     uint8_t shCache[16];
     float shMix = 0.0f;      // 0 = dry .. 1 = Sherman (glides, no clicks on/off)
     int32_t shGateLeft = 0;  // samples until the ADSR gate closes
@@ -107,7 +116,7 @@ class Engine
     bool active[kInstrumentCount];
 
     // Swing: a hit can be delayed into the next part of the step.
-    int32_t pending[kInstrumentCount];       // samples until the hit, -1 = none
+    int32_t pending[kInstrumentCount];       // samples after this block's start, -1 = none
     TriggerInfo pendingInfo[kInstrumentCount];
 
     float samplesPerStep = 0.0f;

@@ -2,6 +2,11 @@
 // Build & run: make -C test   (writes test/out/*.wav for listening)
 #include "fd_engine.h"
 
+extern "C"
+{
+#include "nh/sherman.h"
+}
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -383,6 +388,69 @@ static void testCrashOnVelocity()
     CHECK(corr / sqrtf(e1 * e2 + 1e-12f) > 0.95f, "accent at velocity 90 should stay a ride");
 }
 
+// The "chip" forms must stay true to the component references.
+static void testChipVsReference()
+{
+    // Bass drum: merged tables vs the full component model, sample by sample.
+    for (float tune = 0.0f; tune <= 1.0f; tune += 0.5f)
+        for (float decay = 0.0f; decay <= 1.0f; decay += 0.5f)
+        {
+            BD909 r, c;
+            bd909_init(&r, kSampleRate);
+            bd909_init(&c, kSampleRate);
+            bd909_set(&r, tune, decay, 0.5f, 1.0f);
+            bd909_set(&c, tune, decay, 0.5f, 1.0f);
+            bd909_trigger(&r, 0.7f);
+            bd909_trigger(&c, 0.7f);
+            double e = 0.0, s2 = 0.0;
+            for (int i = 0; i < (int)(kSampleRate * 1.2f); i++)
+            {
+                const float a = bd909_tick_ref(&r), b = bd909_tick(&c);
+                e += (a - b) * (a - b);
+                s2 += a * a;
+            }
+            const double snr = 10.0 * log10(s2 / (e + 1e-20));
+            CHECK(snr > 60.0, "BD chip vs reference tune %.1f decay %.1f: SNR %.1f dB", tune, decay, snr);
+        }
+
+    // Sherman: resonance peak level and frequency vs the switched-capacitor reference.
+    for (float kf = 0.45f; kf <= 0.76f; kf += 0.15f)
+    {
+        float bestRef = 0, bestChip = 0, fRef = 0, fChip = 0;
+        for (float hz = 40.0f; hz < 8000.0f; hz *= 1.12f)
+        {
+            Sherman r;
+            sherman_init(&r, kSampleRate);
+            r.k_in = 0.2f; r.k_f1 = kf; r.k_r1 = 0.7f; r.k_f2 = 0.0f; r.k_r2 = 0.0f; r.k_env1 = 0.0f;
+            r.fmax = 12000.0f;
+            sherman_update(&r);
+            r.in_k = -1.0f;
+            ShermanChip c;
+            c.fmax = 12000.0f;
+            c.init(kSampleRate);
+            c.k_in = 0.2f; c.k_f1 = kf; c.k_r1 = 0.7f; c.k_f2 = 0.0f; c.k_r2 = 0.0f; c.k_env1 = 0.0f;
+            c.update();
+            double ea = 0, eb = 0;
+            const int n = 8000;
+            for (int i = 0; i < n; i++)
+            {
+                const float x = 0.1f * sinf(kTwoPi * hz * i / kSampleRate);
+                const float a = sherman_tick(&r, x), b = c.tick(x);
+                if (i > n / 2)
+                {
+                    ea += a * a;
+                    eb += b * b;
+                }
+            }
+            if (ea > bestRef) { bestRef = (float)ea; fRef = hz; }
+            if (eb > bestChip) { bestChip = (float)eb; fChip = hz; }
+        }
+        const float db = 10.0f * log10f(bestChip / bestRef);
+        CHECK(fabsf(db) < 1.5f && fabsf(log2f(fChip / fRef)) < 0.2f,
+              "Sherman chip k_f %.2f: peak %.1f dB off, at %.0f Hz vs %.0f Hz", kf, db, fChip, fRef);
+    }
+}
+
 static void testPatternValidation()
 {
     Pattern p;
@@ -479,6 +547,7 @@ int main()
     testSherman();
     testSampleHats();
     testCrashOnVelocity();
+    testChipVsReference();
     testPatternValidation();
     demo();
     if (failures)

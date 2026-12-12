@@ -10,11 +10,10 @@ namespace fd
 void Engine::init(Pattern* storage)
 {
     pat = storage;
+    BossDrive::buildTables(); // SD-1 / OD-1 feedback tables, once
     kit.init();
-    sherman_init(&sherman, kSampleRate);
-    // Cutoff ceiling on the 180 MHz MK66: the switched-capacitor clock runs at
-    // 50 x fc, every clock edge costs work. CAL: raise once the DSP meter allows.
-    sherman.fmax = 6000.0f;
+    sherman.fmax = 12000.0f; // same ceiling as the hardware: the chip form costs the same at any cutoff
+    sherman.init(kSampleRate);
     for (int i = 0; i < 16; i++)
         shCache[i] = 0xFF;
     shMix = 0.0f;
@@ -100,7 +99,7 @@ void Engine::drainQueue()
         switch (c.type)
         {
         case kCmdTrigger:
-            startVoice(c.inst, pat->tracks[c.inst].params, c.velocity * (1.0f / 127.0f), c.alt != 0);
+            addHit(0, c.inst, pat->tracks[c.inst].params, c.velocity * (1.0f / 127.0f), c.alt != 0);
             break;
         case kCmdPlay:
             if (!stat.playing)
@@ -127,24 +126,27 @@ void Engine::drainQueue()
     }
 }
 
-void Engine::startVoice(int inst, const float* params, float velocity, bool alt)
+void Engine::addHit(int offset, int inst, const float* params, float velocity, bool alt)
 {
-    TriggerInfo t;
-    for (int k = 0; k < kParamCount; k++)
-        t.params[k] = clampf(params[k], 0.0f, 1.0f);
-    t.velocity = clampf(velocity, 0.0f, 1.5f);
-    t.alt = alt;
-
-    if (inst < 0 || inst >= kInstrumentCount)
+    if (inst < 0 || inst >= kInstrumentCount || hitCount >= kMaxHits)
         return;
+    Hit& h = hits[hitCount++];
+    h.offset = (int16_t)offset;
+    h.inst = (uint8_t)inst;
+    for (int k = 0; k < kParamCount; k++)
+        h.info.params[k] = clampf(params[k], 0.0f, 1.0f);
+    h.info.velocity = clampf(velocity, 0.0f, 1.5f);
+    h.info.alt = alt;
+}
+
+void Engine::applyHit(int inst, const TriggerInfo& t)
+{
     kit.trigger(inst, t);
     quiet[inst] = 0;
-
     // Level: quadratic feel; pan: equal power (cheap polynomial).
     const float l = t.params[kLevel];
     level[inst] = l * l * 1.2f;
     const float pan = t.params[kPan];
-    // sin/cos quarter-wave via the sine table
     panL[inst] = sinPhase(0.25f + pan * 0.25f);
     panR[inst] = sinPhase(pan * 0.25f);
     active[inst] = true;
@@ -157,7 +159,7 @@ void Engine::shermanGate(int inst)
     const uint8_t src = pat->sherman[kShGate];
     if (src != 8 && src != inst)
         return;
-    sherman_gate(&sherman, 1);
+    sherman.gate(true);
     shGateLeft = (int32_t)(0.03f * kSampleRate); // 30 ms gate, like a trigger
 }
 
@@ -186,11 +188,10 @@ void Engine::updateSherman()
     sherman.harm = v[kShHarm] > kHarmValid ? kHarmValid : v[kShHarm];
     sherman.k_ser = u(v[kShSerial]);
     sherman.k_d = u(v[kShDecay]);
-    sherman.in_k = -1.0f; // input gain is recomputed on the next sample
-    sherman_update(&sherman);
+    sherman.update();
 }
 
-void Engine::onStep()
+void Engine::onStep(int offset)
 {
     const float swingUnit = samplesPerStep * 0.5f * 0.01f; // swing 100 = half a step
     for (int i = 0; i < kInstrumentCount; i++)
@@ -226,14 +227,15 @@ void Engine::onStep()
         int32_t delay = 0;
         if ((p & 1) && tr.swing)
             delay = (int32_t)(tr.swing * swingUnit);
-        if (delay <= 0)
+        const int32_t at = offset + delay;
+        if (at < blockN)
         {
-            startVoice(i, t.params, t.velocity, t.alt);
+            addHit(at, i, t.params, t.velocity, t.alt);
             pending[i] = -1;
         }
         else
         {
-            pending[i] = delay;
+            pending[i] = at - blockN; // relative to the next block's start
         }
     }
     stat.stepCounter = stat.stepCounter + 1;
@@ -251,69 +253,148 @@ bool Engine::isIdle() const
 
 void Engine::render(float* left, float* right, int n)
 {
+    if (n > kBlockSize)
+        n = kBlockSize;
+    blockN = n;
+    hitCount = 0;
+
+    // Swung hits carried over from earlier blocks.
+    if (stat.playing)
+        for (int i = 0; i < kInstrumentCount; i++)
+            if (pending[i] >= 0)
+            {
+                if (pending[i] < n)
+                {
+                    addHit(pending[i], i, pendingInfo[i].params, pendingInfo[i].velocity, pendingInfo[i].alt);
+                    pending[i] = -1;
+                }
+                else
+                    pending[i] -= n;
+            }
+
     drainQueue();
+
+    // Sequencer: sixteenths that fall in this block (the same sample positions
+    // as counting the clock down per sample).
+    if (stat.playing)
+    {
+        float clk = stepClock;
+        while (true)
+        {
+            int at = clk <= 1.0f ? 0 : (int)(clk - 1.0f);
+            if ((float)at < clk - 1.0f)
+                at++; // ceil
+            if (at >= n)
+                break;
+            // Tempo is read per step, so BPM changes land on the grid.
+            samplesPerStep = kSampleRate * 15.0f / (clampf(pat->bpmTenths, 600, 2400) * 0.1f);
+            onStep(at);
+            clk += samplesPerStep;
+        }
+        stepClock = clk - (float)n;
+    }
 
     // Copy the UI-owned distortion levels into the chains once per block.
     for (int i = 0; i < kInstrumentCount; i++)
         for (int k = 0; k < kDistTypeCount; k++)
             dist[i].level[k] = pat->tracks[i].dist[k];
 
-    const float master = masterLevel;
+    float mixL[kBlockSize], mixR[kBlockSize], v[kBlockSize];
+    for (int s = 0; s < n; s++)
+        mixL[s] = mixR[s] = 0.0f;
+
+    // Voices, one instrument at a time over the whole block.
+    for (int i = 0; i < kInstrumentCount; i++)
+    {
+        int mine[kMaxHits];
+        int count = 0;
+        for (int h = 0; h < hitCount; h++)
+            if (hits[h].inst == i)
+            {
+                int k = count++;
+                while (k > 0 && hits[mine[k - 1]].offset > hits[h].offset)
+                {
+                    mine[k] = mine[k - 1];
+                    k--;
+                }
+                mine[k] = h;
+            }
+        if (!active[i] && count == 0)
+            continue;
+
+        // Level/pan segments: a hit can change them mid-block.
+        int segStart[kMaxHits + 1];
+        float segL[kMaxHits + 1], segR[kMaxHits + 1];
+        int segs = 0;
+        segStart[0] = 0;
+        segL[0] = level[i] * panL[i];
+        segR[0] = level[i] * panR[i];
+        segs = 1;
+
+        int next = 0;
+        uint16_t q = quiet[i];
+        for (int s = 0; s < n; s++)
+        {
+            while (next < count && hits[mine[next]].offset <= s)
+            {
+                applyHit(i, hits[mine[next]].info);
+                q = 0;
+                next++;
+                segStart[segs] = s;
+                segL[segs] = level[i] * panL[i];
+                segR[segs] = level[i] * panR[i];
+                segs++;
+            }
+            float x = 0.0f;
+            if (active[i])
+            {
+                x = kit.process(i);
+                if (x > 0.00003f || x < -0.00003f)
+                    q = 0;
+                else if (q < 0xFFFF)
+                    q++;
+            }
+            v[s] = x;
+        }
+        quiet[i] = q;
+
+        if (!dist[i].isIdle())
+            dist[i].processBlock(v, n);
+
+        for (int g = 0; g < segs; g++)
+        {
+            const int a = segStart[g], b = g + 1 < segs ? segStart[g + 1] : n;
+            const float gl = segL[g], gr = segR[g];
+            for (int s = a; s < b; s++)
+            {
+                mixL[s] += v[s] * gl;
+                mixR[s] += v[s] * gr;
+            }
+        }
+    }
+
+    const float master = masterLevel * 1.2f;
     float blockPeak = 0.0f;
     updateSherman();
     const float shTarget = pat->sherman[kShOn] ? 1.0f : 0.0f;
+    const bool sh = shMix > 0.0001f || shTarget > 0.0f;
 
     for (int s = 0; s < n; s++)
     {
-        if (stat.playing)
-        {
-            stepClock -= 1.0f;
-            if (stepClock <= 0.0f)
-            {
-                // Tempo is read per step, so BPM changes land on the grid.
-                samplesPerStep = kSampleRate * 15.0f / (clampf(pat->bpmTenths, 600, 2400) * 0.1f);
-                onStep();
-                stepClock += samplesPerStep;
-            }
-            for (int i = 0; i < kInstrumentCount; i++)
-            {
-                if (pending[i] > 0 && --pending[i] == 0)
-                {
-                    pending[i] = -1;
-                    startVoice(i, pendingInfo[i].params, pendingInfo[i].velocity, pendingInfo[i].alt);
-                }
-            }
-        }
-
-        float l = 0.0f, r = 0.0f;
-        for (int i = 0; i < kInstrumentCount; i++)
-        {
-            if (!active[i])
-                continue;
-            float x = kit.process(i);
-            if (x > 0.00003f || x < -0.00003f)
-                quiet[i] = 0;
-            else if (quiet[i] < 0xFFFF)
-                quiet[i]++;
-            if (!dist[i].isIdle())
-                x = dist[i].process(x);
-            x *= level[i];
-            l += x * panL[i];
-            r += x * panR[i];
-        }
-        if (shMix > 0.0001f || shTarget > 0.0f)
+        float l = mixL[s], r = mixR[s];
+        if (sh)
         {
             shMix += (shTarget - shMix) * 0.002f;
             if (shGateLeft > 0 && --shGateLeft == 0)
-                sherman_gate(&sherman, 0);
+                sherman.gate(false);
             // Mono filterbank on the mix (+-1 full scale ~ +-2 V at its input).
             // CAL: x0.16 brings open filters at unity INPUT back to the dry level.
-            const float wet = sherman_tick(&sherman, l + r) * 0.16f;
+            const float wet = sherman.tick(l + r) * 0.16f;
             l += (wet - l) * shMix;
             r += (wet - r) * shMix;
         }
-        l = softClip(l * master * 1.2f);
-        r = softClip(r * master * 1.2f);
+        l = softClip(l * master);
+        r = softClip(r * master);
         left[s] = l;
         right[s] = r;
         const float a = absf(l) > absf(r) ? absf(l) : absf(r);

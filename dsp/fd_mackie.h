@@ -7,7 +7,8 @@
 //   +-16 V) -> U11A difference amp (x0.511) -> GAIN R605/R565/R570/R555 on U40A.
 //   An unbalanced line drives only one base, so the two legs reach the rails at
 //   different levels: the two-step clipping knee of a driven Mackie channel.
-//   Every op-amp output has a soft-knee rail clip (ADAA-1 on the driven legs).
+//   Every op-amp output has a soft-knee rail clip ("chip" form: no ADAA, no
+//   oversampling; the clips are cheap where the signal is linear).
 // EQ and LO CUT are left out: this is the drive, not the whole strip.
 #pragma once
 
@@ -27,17 +28,9 @@ struct MackieGain
     float process(float x);
 
   private:
-    struct Adaa
-    {
-        float x1 = 0.0f, F1 = 0.0f;
-    };
-    float adaa(Adaa& s, float x);
-
     float rg = 1000.0f;  // TRIM: emitter resistance R151 + R164 part
     float g40 = 1.0f;    // U40A gain from the GAIN pot
     float out = 1.0f;    // normalisation
-    float hf1 = 0.0f, hf2 = 0.0f;
-    Adaa c7a, c7b;
     int current = -1;
 };
 

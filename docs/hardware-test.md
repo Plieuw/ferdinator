@@ -191,7 +191,28 @@ FILE, PATTERN, PARAMS or screen button 8 returns.
   plays the crash. ALT still forces the crash. Crash steps get the cyan foot
   in the step grid; on the STEP page the ALT field reads CRASH.
 
-## Known limitations of 0.10b
+## New in 0.11b
+
+- **Less DSP load** ("chip" forms instead of loose component models; the
+  sound stays the same within measurement):
+  - Bass drum: the component network folded into merged tables (pitch,
+    gain and click per sample from one look-up) — ~3.5× cheaper, within
+    ~78 dB of the component model.
+  - Engine renders per 128-sample block (hits at their exact sample
+    offset), distortion chain per block, settings glide once per block.
+  - SD-1 / OD-1: the diode + DRIVE feedback is solved once at start-up into
+    a table; per sample one look-up instead of a Newton solve. Harmonics
+    match the old model within ~0.5 dB.
+  - Mackie gain without the oversampling-free anti-alias (ADAA) step.
+  - Sherman: one integrated filter chip (two state-variable filters at
+    audio rate, sample-and-hold + clock bleed only where the real clock
+    would drop below the sample rate) instead of the event-based
+    switched-capacitor model — ~4–5× cheaper.
+- PC measurement (x86 proxy, not the Tracker): worst case 8 voices with two
+  distortion stages each + Sherman went from ~1590 to ~530 ns/sample;
+  default groove ~160 → ~70 ns/sample. **Check the DSP % on the Tracker.**
+
+## Known limitations of 0.11b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.

@@ -64,13 +64,70 @@ constexpr float OD_LEG_R = 4.7e3f;  // ASSUMED same as SD-1
 constexpr float OD_LP_HZ = 3400.0f; // ASSUMED fixed output RC low-pass
 constexpr float XOVER_V = 0.012f;   // RC3403A class-B crossover dead zone (CAL)
 
+// Feedback table: vd as a function of y = sign(i) * log2(1 + |i| / I0).
+constexpr int kTabN = 512;
+constexpr float I0 = 1e-8f;
+constexpr float Y_MAX = 18.0f; // |i| up to ~2.6 mA
+float tables[2][5][kTabN + 1];
+bool tablesReady = false;
+
+float solveVd(float i, float rf)
+{
+    // vd/rf + Id(vd) = i is monotonic in vd: bisection (start-up only)
+    float lo = -4.0f, hi = 4.0f;
+    for (int it = 0; it < 40; it++)
+    {
+        const float m = 0.5f * (lo + hi);
+        float id, gd;
+        diodes(m, id, gd);
+        if (m / rf + id > i)
+            hi = m;
+        else
+            lo = m;
+    }
+    return 0.5f * (lo + hi);
+}
+
+// log2(x) for x >= 1, ~1e-4 accurate (exponent bits + cubic)
+inline float log2Fast(float x)
+{
+    union
+    {
+        float f;
+        int32_t i;
+    } u = { x };
+    const float e = (float)((u.i >> 23) & 0xFF) - 127.0f;
+    u.i = (u.i & 0x007FFFFF) | 0x3F800000; // mantissa in [1, 2)
+    const float m = u.f - 1.0f;
+    return e + m * (1.4425449f + m * (-0.7181452f + m * 0.2729950f));
+}
 } // namespace
+
+void BossDrive::buildTables()
+{
+    if (tablesReady)
+        return;
+    for (int model = 0; model < 2; model++)
+        for (int level = 1; level <= 4; level++)
+        {
+            const float pos = model == kOD1 ? kOdPos[level] : kDrivePos[level];
+            const float rf = R_MIN + R_DRIVE * taperA(pos);
+            for (int n = 0; n <= kTabN; n++)
+            {
+                const float y = -Y_MAX + 2.0f * Y_MAX * (float)n / kTabN;
+                const float a = y < 0.0f ? -y : y;
+                const float i = (y < 0.0f ? -1.0f : 1.0f) * I0 * (exp2Approx(a) - 1.0f);
+                tables[model][level][n] = solveVd(i, rf);
+            }
+        }
+    tablesReady = true;
+}
 
 // ================================================================== SD-1
 void BossDrive::init(Model m)
 {
     model = m;
-    gl = il = vd = ic = tone = 0.0f;
+    gl = il = iF = tone = 0.0f;
     current = -1;
     // SD-1: TONE at its middle, ~2.2 kHz low-pass (ASSUMED). OD-1: fixed filter.
     const float hz = m == kSD1 ? 2200.0f : OD_LP_HZ;
@@ -92,6 +149,10 @@ void BossDrive::setLevel(int level)
     inScale = od ? kOdIn[level] : kDriveIn[level];
     // The diodes hold the output near +-0.6..1.2 V: bring that back to ~+-0.85.
     outScale = od ? kOdOut[level] : kDriveOut[level];
+    table = tablesReady ? tables[od ? 1 : 0][level] : nullptr;
+    // 51 pF across DRIVE: one pole at 1 / (2 pi Rf Cf) on the loop current
+    const float fc = 1.0f / (kTwoPi * rf * C_FB);
+    aF = fc > 0.45f * kSampleRate ? 1.0f : 1.0f - exp2Approx(-kTwoPi * fc * kInvSampleRate * 1.44269504f);
 }
 
 float BossDrive::process(float x)
@@ -105,25 +166,21 @@ float BossDrive::process(float x)
     gl += k * (iLeg + il);
     il = iLeg;
 
-    // Feedback: iLeg = vd/Rf + C_FB dvd/dt + Id(vd). C_FB trapezoidal companion.
-    const float gC = 2.0f * C_FB / kT;
-    const float jC = gC * vd + ic; // history source
-    float y = vd;
-    for (int it = 0; it < 4; it++)
+    // Feedback network from the table: vd(i) with i the loop current.
+    iF += aF * (iLeg - iF);
+    float vd = 0.0f;
+    if (table)
     {
-        float id, gd;
-        diodes(y, id, gd);
-        const float f = y / rf + (gC * y - jC) + id - iLeg;
-        const float df = 1.0f / rf + gC + gd;
-        float step = f / df;
-        if (step > 0.5f)
-            step = 0.5f;
-        if (step < -0.5f)
-            step = -0.5f;
-        y -= step;
+        const float a = iF < 0.0f ? -iF : iF;
+        float y = log2Fast(1.0f + a * (1.0f / I0));
+        float pos = (Y_MAX + (iF < 0.0f ? -y : y)) * (kTabN / (2.0f * Y_MAX));
+        if (pos < 0.0f)
+            pos = 0.0f;
+        if (pos > (float)kTabN - 0.001f)
+            pos = (float)kTabN - 0.001f;
+        const int n = (int)pos;
+        vd = table[n] + (table[n + 1] - table[n]) * (pos - (float)n);
     }
-    ic = gC * y - jC;
-    vd = y;
 
     // op-amp output, soft-limited at the rails
     float out = v + vd;

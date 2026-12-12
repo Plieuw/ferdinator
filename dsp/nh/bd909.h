@@ -7,6 +7,8 @@
 
 #define BD_SHAPER_N 256
 
+#define BD_LUT_N 256
+
 typedef struct {
     float fs, dt;
     /* knobs 0..1 */
@@ -34,6 +36,12 @@ typedef struct {
     int   trig_left;
     float vtrig;
     uint32_t seed;
+    /* "chip" tables (bd909_init): the shaper + Q12 exp in one table over the
+     * triangle, the Q12 emitter current over ENV1 */
+    float lut_w[BD_LUT_N + 1];
+    float lut_g[BD_LUT_N + 1];
+    float lut_g_top;   /* ENV1 volts at the top of lut_g */
+    int   click_on;    /* attack/noise path still ringing */
 #ifdef BD909_RUNTIME_SHAPER
     float shaper[BD_SHAPER_N + 1];     /* only for tools/gen_shaper.c */
 #endif
@@ -42,5 +50,6 @@ typedef struct {
 void  bd909_init(BD909 *b, float fs);
 void  bd909_set(BD909 *b, float tune, float decay, float attack, float level);
 void  bd909_trigger(BD909 *b, float accent);   /* accent 0..1 */
-float bd909_tick(BD909 *b);
+float bd909_tick(BD909 *b);       /* chip version: merged tables, gated click (use this) */
+float bd909_tick_ref(BD909 *b);   /* component reference (tests) */
 #endif

@@ -32,7 +32,8 @@ struct DistChain
     volatile uint8_t level[kDistTypeCount] = {};
 
     void reset();
-    float process(float x);
+    // Processes a block in place, stage by stage; amounts glide per block.
+    void processBlock(float* x, int n);
     bool isIdle() const; // true when nothing is (or is still fading) on
 
   private:

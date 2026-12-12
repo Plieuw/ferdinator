@@ -37,22 +37,6 @@ inline float clipf(float x)
     return x < 0.0f ? -y : y;
 }
 
-// its antiderivative, for ADAA-1
-inline float clipF(float x)
-{
-    const float a = absf(x);
-    const float lo = VSAT - KNEE, hi = VSAT + KNEE;
-    if (a <= lo)
-        return 0.5f * a * a;
-    if (a < hi)
-    {
-        const float t = a - lo;
-        return 0.5f * a * a - t * t * t * (1.0f / (12.0f * KNEE));
-    }
-    const float t = 2.0f * KNEE;
-    return 0.5f * hi * hi - t * t * t * (1.0f / (12.0f * KNEE)) + VSAT * (a - hi);
-}
-
 // U40A gain for the GAIN pot wiper at fraction a of R605 (from the top)
 float g40Of(float a)
 {
@@ -68,25 +52,8 @@ const float kTotalGain[5] = { 1.0f, 18.0f, 60.0f, 220.0f, 900.0f };
 const float kGainPot[5] = { 0.75f, 0.75f, 0.75f, 0.9f, 1.0f };
 } // namespace
 
-float MackieGain::adaa(Adaa& s, float x)
-{
-    const float d = x - s.x1;
-    const float F = clipF(x);
-    float y;
-    if (absf(d) > 1e-5f)
-        y = (F - s.F1) / d;
-    else
-        y = clipf(0.5f * (x + s.x1));
-    s.x1 = x;
-    s.F1 = F;
-    return y;
-}
-
 void MackieGain::init()
 {
-    c7a = Adaa();
-    c7b = Adaa();
-    hf1 = hf2 = 0.0f;
     current = -1;
     setLevel(1);
 }
@@ -119,20 +86,14 @@ void MackieGain::setLevel(int level)
 
 float MackieGain::process(float x)
 {
+    // "Chip" form of the same signal path: both legs, U11A and U40A in three
+    // soft-knee clips; most samples take the linear branch of clipf().
     const float vb1 = x * K_LINE; // unbalanced line: one base moves
     const float i = vb1 / rg;
-    const float u7a = adaa(c7a, vb1 + i * R641);
-    const float u7b = adaa(c7b, -i * R641);
-    float y = clipf(K_DIFF * (u7a - u7b)); // U11A
-    {
-        // ADAA averages two samples: give the top back ([-a, 1+2a, -a], a = 0.12)
-        const float z = (1.0f + 2.0f * 0.12f) * hf1 - 0.12f * (y + hf2);
-        hf2 = hf1;
-        hf1 = y;
-        y = z;
-    }
-    y = clipf(y * g40); // GAIN -> U40A
-    return y * out;
+    const float u7a = clipf(vb1 + i * R641);
+    const float u7b = clipf(-i * R641);
+    const float y = clipf(K_DIFF * (u7a - u7b)); // U11A
+    return clipf(y * g40) * out;                // GAIN -> U40A
 }
 
 } // namespace fd

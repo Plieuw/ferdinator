@@ -63,6 +63,10 @@ perfectly:
 - UI -> audio: single-byte/float stores into the pattern plus a lock-free
   queue for pad hits and transport.
 - Sequencer timing is counted in samples; drawing cannot move a hit.
+- DSP is written in "chip" form: component models are kept as references
+  (`bd909_tick_ref`, `dsp/nh/sherman.c`) and the engine runs folded versions
+  (merged tables, start-up solved diode tables, integrated Sherman SVF chip,
+  block rendering). Host tests compare chip and reference.
 - Audio callbacks can arrive before `init()`; they output silence until the
   engine is ready.
 

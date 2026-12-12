@@ -151,6 +151,22 @@ MX_COLD void bd909_init(BD909 *b, float fs)
     b->a_env2 = mx_rc_coef(R42 * C12, b->dt);
     b->a_dc = mx_rc_coef(1.f / (2.f * MX_PI * 4.f), b->dt);
     b->cal_vth = CAL_VTH; b->cal_kcv = CAL_KCV; b->cal_pulse_ms = CAL_PULSE; b->cal_sat = CAL_SAT;
+    /* chip tables. W(tri) = exp(vbe(tri)/VT) - 1 with vbe from the D10/D11 shaper;
+     * G(vc8) = Q12 emitter current from ENV1 through R54 (softplus turn-off) x VR4 */
+    for (int n = 0; n <= BD_LUT_N; n++) {
+        float tri = -CAL_VTH + 2.f * CAL_VTH * (float)n / BD_LUT_N;
+        float vb = shaper(b, tri) * (R43 / (R53 + R43)) * Q12_DEGEN;
+        b->lut_w[n] = mx_exp(vb / VT) - 1.f;
+    }
+    b->lut_g_top = PULSE_HI;
+    for (int n = 0; n <= BD_LUT_N; n++) {
+        float vc8 = b->lut_g_top * (float)n / BD_LUT_N;
+        float vo = vc8 - 0.65f, ie;
+        if (vo > 0.3f) ie = vo / R54;
+        else if (vo < -8.f * D_NVT) ie = 0.f;
+        else ie = D_NVT * mx_log(1.f + mx_exp(mx_clamp(vo / D_NVT, -30.f, 30.f))) / R54;
+        b->lut_g[n] = ie * VR4;
+    }
 #ifdef BD909_RUNTIME_SHAPER
     build_shaper(b);
 #endif
@@ -162,9 +178,82 @@ void bd909_trigger(BD909 *b, float accent)
     b->trig_left = (int)(b->cal_pulse_ms * 1e-3f * b->fs + 0.5f);
     b->vtrig = PULSE_LO + (PULSE_HI - PULSE_LO) * mx_clamp(accent, 0.f, 1.f);
     b->tri = 0.f; b->dir = 1.f;      /* Q7 reset: integrator restarts (start phase ASSUMED) */
+    b->click_on = 1;
 }
 
+static inline float lut(const float *t, float x)   /* x in [0, BD_LUT_N] */
+{
+    if (x <= 0.f) return t[0];
+    if (x >= (float)BD_LUT_N) return t[BD_LUT_N];
+    int i = (int)x; float f = x - (float)i;
+    return t[i] + f * (t[i + 1] - t[i]);
+}
+
+/* Chip version: same circuit, the static nonlinear parts merged into two
+ * tables, the attack/noise path skipped once it has died away. ~1/5 of the
+ * reference cost; output matches it closely (see test/host_test). */
 float bd909_tick(BD909 *b)
+{
+    const float dt = b->dt;
+    float vp = 0.f;
+    if (b->trig_left > 0) { vp = b->vtrig; b->trig_left--; }
+
+    /* envelopes: diode charge only while the pulse is high, otherwise plain discharge */
+    if (vp > 0.f) {
+        b->vc9 = (b->vc9 + b->e9_in * diode_r_current(vp - b->vc9, R21)) * b->e9_den;
+        b->vc8 = (b->vc8 + b->e8_in * diode_r_current(vp - b->vc8, R35)) * b->e8_den;
+        float ic = (vp > b->vc12) ? (vp - b->vc12) / R41 : 0.f;
+        b->vc12 = b->vc12 * b->a_env2 + dt * ic / C12;
+    } else {
+        b->vc9 *= b->e9_den;
+        b->vc8 *= b->e8_den;
+        b->vc12 *= b->a_env2;
+    }
+
+    /* VCO */
+    {
+        const float vth = b->cal_vth;
+        if (b->k_pitch != b->pm_k) { b->pm_k = b->k_pitch; b->pm = mx_exp2(b->k_pitch); }
+        float vcv = (b->cal_kcv * (1.f + b->k_depth) * b->vc9 * (R28 / R26) + 15.f * (R28 / R27)) * b->pm;
+        float step = vcv / (R59 * C14) * dt;
+        b->tri += b->dir * step;
+        if (b->tri > vth)       { b->tri = 2.f * vth - b->tri;  b->dir = -1.f; }
+        else if (b->tri < -vth) { b->tri = -2.f * vth - b->tri; b->dir = 1.f; }
+    }
+
+    /* shaper + Q12 VCA from the tables, IC11a saturation */
+    float body;
+    {
+        const float w = lut(b->lut_w, (b->tri + b->cal_vth) * (BD_LUT_N / (2.f * CAL_VTH)));
+        const float g = lut(b->lut_g, b->vc8 * (BD_LUT_N / PULSE_HI));
+        body = g * w;
+        float sv = b->cal_sat, u = mx_clamp(body / sv, -3.f, 3.f);
+        body = CAL_OUT * sv * u * (27.f + u * u) / (27.f + 9.f * u * u);
+    }
+
+    /* attack + noise: only while it rings */
+    float click = 0.f;
+    if (b->click_on) {
+        float hp = b->a_click_hp * (b->hp_y1 + vp - b->pulse_prev);
+        b->hp_y1 = hp; b->pulse_prev = vp;
+        float g = b->g_sk, k = b->k_sk;
+        float h  = (hp - (k + g) * b->sk_s1 - b->sk_s2) / (1.f + g * (k + g));
+        float bp = g * h + b->sk_s1; b->sk_s1 = g * h + bp;
+        float lp = g * bp + b->sk_s2; b->sk_s2 = g * bp + lp;
+        float n = mx_noise(&b->seed);
+        b->nlp = n + b->a_nlp * (b->nlp - n);
+        click = b->k_attack * (K_CLICK * lp + K_NOISE * b->nlp * b->vc12 * (1.f / PULSE_HI) * 4.f);
+        if (b->trig_left == 0 && b->vc12 < 1e-3f && mx_abs(b->sk_s1) + mx_abs(b->sk_s2) + mx_abs(hp) < 1e-5f)
+            b->click_on = 0;
+    }
+
+    float y = (body + click) * b->k_level;
+    float o = b->a_dc * (b->dc_y1 + y - b->dc_x1);
+    b->dc_x1 = y; b->dc_y1 = o;
+    return o;
+}
+
+float bd909_tick_ref(BD909 *b)
 {
     const float dt = b->dt;
     float vp = 0.f;
