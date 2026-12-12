@@ -61,9 +61,10 @@ jobs:
       - name: Cortex-M4F cycle estimate (QEMU trace, informative)
         continue-on-error: true
         run: |
+          # Ubuntu's arm-none-eabi GCC + newlib (semihosting start-up as tested locally)
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -y -q qemu-system-arm >/dev/null
-          make -C test/m4 run cycles ARM="$PWD/agt/10.3/bin/arm-none-eabi-"
+          sudo apt-get install -y -q qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib >/dev/null
+          timeout 900 make -C test/m4 run cycles ARM=arm-none-eabi-
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
