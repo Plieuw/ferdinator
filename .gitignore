@@ -1,0 +1,4 @@
+build/
+agt/
+test/out/
+test/m4/out*/
