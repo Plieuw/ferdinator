@@ -212,7 +212,39 @@ FILE, PATTERN, PARAMS or screen button 8 returns.
   distortion stages each + Sherman went from ~1590 to ~530 ns/sample;
   default groove ~160 → ~70 ns/sample. **Check the DSP % on the Tracker.**
 
-## Known limitations of 0.11b
+## New in 0.12b
+
+- **Written for the MK66 chip** (Cortex-M4F, 180 MHz, single-precision FPU,
+  DSP instructions, 8 KB flash cache, SRAM_L/SRAM_U):
+  - No divisions in the sample loops: VDIV costs 14 cycles on the M4F.
+    Constant divisions become multiplications (compiler flag), the rest are
+    precomputed or replaced by tables (the master saturator was two VDIVs
+    per sample).
+  - No fused multiply-add: on the M4F VFMA takes 3 cycles, VMUL + VADD 2.
+  - Every voice is a "chip" that renders a run of samples with its state
+    in FPU registers (one call per run instead of one per sample).
+  - One shared saturator table for the master, the bass drum's IC11a and
+    the Sherman's tube stage.
+  - Table addresses in fixed point, clamped with the USAT instruction;
+    sine as a DDS (phase bits masked to the table).
+  - Log-converter tables: the SD-1/OD-1 diode feedback and the whole Mackie
+    preamp (it has no memory) are one table read per sample, addressed by
+    the float's bit pattern (exponent bits = log2).
+  - Sherman: envelope, glide and filter coefficients at a control rate
+    (every 8 samples), audio path per sample.
+  - One DC blocker for the distortion bus instead of one per chain.
+  - Hot tables in SRAM_U (zero wait state), not in flash: the 8 KB code
+    cache stays for code. The internal SRAM_L is not touched.
+- Cycle estimate on a Cortex-M4F in QEMU (`make -C test/m4 cycles`, M4 timings,
+  no flash wait states): worst case (8 voices, two distortion stages each,
+  Sherman) **~46 %** of the CPU; 0.11b ~119 % (would not keep up), 0.10b
+  ~317 %. Default groove ~7.5 % (0.11b ~14 %). **Check the DSP % on the
+  Tracker** (CONFIG/SYSTEM screen).
+- Small sound differences: the toms share one noise sequence, the Sherman
+  envelope moves in 8-sample steps (0.18 ms), the distortion's DC blocker
+  works on the bus.
+
+## Known limitations of 0.12b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.

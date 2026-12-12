@@ -225,11 +225,46 @@ float Kit::process(int inst)
     return 0.0f;
 }
 
+void Kit::run(int inst, float* out, int n)
+{
+    const float g = gain[inst];
+    switch (inst)
+    {
+    case kKick: chip_bd_run(&bd, out, n, g); return;
+    case kSnare: chip_sd_run(&sd, out, n, g); return;
+    case kHat:
+        if (hatFromRom)
+            hatRom.run(out, n, g);
+        else
+            chip_hh_run(&metalHat, &hh, out, n, g);
+        return;
+    case kClap: chip_clap_run(&clap, out, n, g); return;
+    case kRim: chip_rim_run(&rim, out, n, g); return;
+    case kTom: chip_tom_run(&tom, out, n, g); return;
+    case kCymbal:
+        if (cymFromRom)
+            cymRom.run(out, n, g);
+        else
+            chip_cym_run(&metalCym, &cym, out, n, g);
+        return;
+    case kPerc:
+        if (congaOn)
+            conga.run(out, n);
+        else
+            chip_cb_run(&metalBell, &bell, out, n, g);
+        return;
+    }
+    for (int s = 0; s < n; s++)
+        out[s] = 0.0f;
+}
+
 void SampleVoice::start(const SampleRom* r, float tune, float decaySeconds, float tone)
 {
     rom = r;
-    pos = 0.0f;
-    inc = r->rate * tune;
+    idx = frac = 0;
+    const float inc = r->rate * tune;
+    incI = (uint32_t)inc;
+    incF = (uint32_t)((inc - (float)incI) * 65536.0f);
     amp = 1.0f;
     coef = decayCoef(decaySeconds);
     lp = 0.0f;
@@ -246,25 +281,42 @@ void SampleVoice::start(const SampleRom* r, float tune, float decaySeconds, floa
 
 float SampleVoice::process()
 {
-    if (rom == nullptr)
-        return 0.0f;
-    const int16_t* d = rom->data;
-    const uint32_t len = rom->length;
-    if (d == nullptr || amp < 0.00002f)
-        return 0.0f;
-    const uint32_t i = (uint32_t)pos;
-    if (i + 1 >= len)
-    {
-        amp = 0.0f;
-        return 0.0f;
-    }
-    const float frac = pos - (float)i;
-    const float x = ((float)d[i] + ((float)d[i + 1] - (float)d[i]) * frac) * (1.0f / 32768.0f);
-    pos += inc;
-    lp += aLp * (x - lp);
-    const float y = lp * amp;
-    amp *= coef;
+    float y;
+    run(&y, 1, 1.0f);
     return y;
+}
+
+void SampleVoice::run(float* out, int n, float gain)
+{
+    const int16_t* d = rom ? rom->data : nullptr;
+    const uint32_t len = rom ? rom->length : 0;
+    uint32_t i = idx, f = frac;
+    float a = amp, l = lp;
+    const float c = coef, k = aLp, kg = gain;
+    int s = 0;
+    if (d != nullptr && amp >= 0.00002f)
+        for (; s < n; s++)
+        {
+            if (i + 1 >= len)
+            {
+                amp = a = 0.0f;
+                break;
+            }
+            const int32_t d0 = d[i];
+            const int32_t x = d0 + (((int32_t)d[i + 1] - d0) * (int32_t)f >> 16);
+            f += incF;
+            i += incI + (f >> 16);
+            f &= 0xFFFF;
+            l += k * ((float)x * (1.0f / 32768.0f) - l);
+            out[s] = l * a * kg;
+            a *= c;
+        }
+    for (int z = s; z < n; z++)
+        out[z] = 0.0f;
+    idx = i;
+    frac = f;
+    lp = l;
+    amp = a;
 }
 
 void CongaVoice::trigger(const TriggerInfo& t)
@@ -290,6 +342,12 @@ float CongaVoice::process()
     const float out = sinPhase(ph) * amp * gain * 0.7f;
     amp *= ampCoef;
     return out;
+}
+
+void CongaVoice::run(float* out, int n)
+{
+    for (int s = 0; s < n; s++)
+        out[s] = process();
 }
 
 } // namespace fd

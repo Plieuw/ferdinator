@@ -1,22 +1,12 @@
 // Ferdinator — the eight drum voices (TR-909 models, see Kit below).
-// trigger() runs in the audio thread at a step or a pad hit, process() gives
-// one mono sample. No allocation, no virtuals.
+// trigger() runs in the audio thread at a step or a pad hit, run() renders a
+// run of mono samples (process() one sample, for tests). No allocation, no virtuals.
 #pragma once
 
 #include "fd_dsp.h"
 
-extern "C"
-{
-#include "nh/bd909.h"
-#include "nh/cb909.h"
-#include "nh/clap909.h"
-#include "nh/cym909.h"
-#include "nh/hh909.h"
-#include "nh/metal909.h"
-#include "nh/rs909.h"
-#include "nh/sd909.h"
-#include "nh/tom909.h"
-}
+#include "fd_chips.h"
+
 
 namespace fd
 {
@@ -70,6 +60,7 @@ struct CongaVoice
     float ph = 0, inc = 0, sweep = 0, sweepCoef = 0, amp = 0, ampCoef = 0, gain = 0;
     void trigger(const TriggerInfo& t);
     float process();
+    void run(float* out, int n);
 };
 
 // TR-909 hats and cymbals are samples: 6-bit ROMs clocked by an oscillator
@@ -95,11 +86,15 @@ struct SampleRom
 
 struct SampleVoice
 {
+    // Playback like the 909's ROM counter: integer address + 16-bit fraction
+    // (no float position, one int -> float conversion per sample).
     const SampleRom* rom = nullptr;
-    float pos = 0.0f, inc = 1.0f, amp = 0.0f, coef = 1.0f, lp = 0.0f, aLp = 1.0f;
+    uint32_t idx = 0, frac = 0, incI = 0, incF = 0;
+    float amp = 0.0f, coef = 1.0f, lp = 0.0f, aLp = 1.0f;
     // tune: clock ratio; decay: VCA time to -60 dB; tone 0..1 (1 = open)
     void start(const SampleRom* r, float tune, float decaySeconds, float tone);
     float process();
+    void run(float* out, int n, float gain);
 };
 
 struct Kit
@@ -107,6 +102,7 @@ struct Kit
     void init();
     void trigger(int inst, const TriggerInfo& t);
     float process(int inst); // one sample of one instrument
+    void run(int inst, float* out, int n); // a run of samples (the engine's path)
 
     BD909 bd;
     SD909 sd;

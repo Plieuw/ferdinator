@@ -107,6 +107,7 @@ class Engine
     int32_t shGateLeft = 0;  // samples until the ADSR gate closes
     void updateSherman();
     void shermanGate(int inst);
+    float busDcL = 0.0f, busDcR = 0.0f, busDcA = 0.0f; // distortion bus DC blocker (18 Hz)
     uint16_t quiet[kInstrumentCount]; // consecutive near-silent samples (voice retirement)
     DistChain dist[kInstrumentCount];
 

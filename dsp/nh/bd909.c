@@ -146,6 +146,7 @@ MX_COLD void bd909_init(BD909 *b, float fs)
         float q = t / (C4 * (R16 + R7));
         b->g_sk = mx_tan(MX_PI * f0 / fs);
         b->k_sk = 1.f / q;
+        b->sk_inv = 1.f / (1.f + b->g_sk * (b->k_sk + b->g_sk));
     }
     b->a_nlp = mx_rc_coef(R46 * C13, b->dt);
     b->a_env2 = mx_rc_coef(R42 * C12, b->dt);
@@ -237,7 +238,7 @@ float bd909_tick(BD909 *b)
         float hp = b->a_click_hp * (b->hp_y1 + vp - b->pulse_prev);
         b->hp_y1 = hp; b->pulse_prev = vp;
         float g = b->g_sk, k = b->k_sk;
-        float h  = (hp - (k + g) * b->sk_s1 - b->sk_s2) / (1.f + g * (k + g));
+        float h  = (hp - (k + g) * b->sk_s1 - b->sk_s2) * b->sk_inv;
         float bp = g * h + b->sk_s1; b->sk_s1 = g * h + bp;
         float lp = g * bp + b->sk_s2; b->sk_s2 = g * bp + lp;
         float n = mx_noise(&b->seed);
@@ -312,7 +313,7 @@ float bd909_tick_ref(BD909 *b)
         float hp = b->a_click_hp * (b->hp_y1 + vp - b->pulse_prev);
         b->hp_y1 = hp; b->pulse_prev = vp;
         float g = b->g_sk, k = b->k_sk;
-        float h  = (hp - (k + g) * b->sk_s1 - b->sk_s2) / (1.f + g * (k + g));
+        float h  = (hp - (k + g) * b->sk_s1 - b->sk_s2) * b->sk_inv;
         float bp = g * h + b->sk_s1; b->sk_s1 = g * h + bp;
         float lp = g * bp + b->sk_s2; b->sk_s2 = g * bp + lp;
         float n = mx_noise(&b->seed);

@@ -1,19 +1,20 @@
 # Host tests for the DSP core. Uses the system C++ compiler.
 CXX ?= g++
-CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Werror -I../dsp -ffp-contract=off
+MATHFLAGS := -ffp-contract=off -freciprocal-math -fno-math-errno -fno-trapping-math -fno-signed-zeros
+CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Werror -I../dsp $(MATHFLAGS)
 SRCS := host_test.cpp $(wildcard ../dsp/*.cpp)
-CSRCS := $(wildcard ../dsp/nh/*.c)
+CSRCS := $(wildcard ../dsp/*.c)
 
 .PHONY: test clean arm-check fw-frame
 test: out/host_test
 	cd . && ./out/host_test
 
 CC ?= gcc
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off
-COBJS := $(patsubst ../dsp/nh/%.c,out/nh/%.o,$(CSRCS))
+CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Werror $(MATHFLAGS) -I../dsp
+COBJS := $(patsubst ../dsp/%.c,out/%.o,$(CSRCS))
 
-out/nh/%.o: ../dsp/nh/%.c $(wildcard ../dsp/nh/*.h)
-	@mkdir -p out/nh
+out/%.o: ../dsp/%.c $(wildcard ../dsp/nh/*.h ../dsp/nh/*.c ../dsp/*.h)
+	@mkdir -p out
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 ROM := out/fd_rom909.cpp
@@ -33,13 +34,13 @@ arm-check:
 	@mkdir -p out/arm
 	for f in ../dsp/*.cpp; do \
 	  $(ARM)g++ -std=gnu++20 -O2 -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb \
-	    $(ARM_EXTRA) -fno-rtti -fno-exceptions -Wall -Wextra -Werror -Wdouble-promotion \
+	    $(ARM_EXTRA) $(MATHFLAGS) -fno-rtti -fno-exceptions -Wall -Wextra -Werror -Wdouble-promotion \
 	    -I../dsp -c $$f -o out/arm/$$(basename $$f .cpp).o || exit 1; \
 	done
-	for f in ../dsp/nh/*.c; do \
+	for f in ../dsp/*.c; do \
 	  $(ARM)gcc -std=c99 -O2 -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb \
-	    $(ARM_EXTRA) -Wall -Wextra -Werror -Wdouble-promotion \
-	    -c $$f -o out/arm/nh_$$(basename $$f .c).o || exit 1; \
+	    $(ARM_EXTRA) $(MATHFLAGS) -Wall -Wextra -Werror -Wdouble-promotion -I../dsp \
+	    -c $$f -o out/arm/$$(basename $$f .c).o || exit 1; \
 	done
 	$(ARM)size out/arm/*.o
 

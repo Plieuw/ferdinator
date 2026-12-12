@@ -58,6 +58,12 @@ jobs:
       - name: Screens fit the display list (UI on fake hardware)
         run: make -C test fw-frame
 
+      - name: Cortex-M4F cycle estimate (QEMU trace, informative)
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -q qemu-system-arm >/dev/null
+          make -C test/m4 run cycles ARM="$PWD/agt/10.3/bin/arm-none-eabi-"
+
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:

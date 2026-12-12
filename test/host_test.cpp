@@ -413,6 +413,152 @@ static void testChipVsReference()
             CHECK(snr > 60.0, "BD chip vs reference tune %.1f decay %.1f: SNR %.1f dB", tune, decay, snr);
         }
 
+    // Block runner vs per-sample chip tick (same state, same trigger).
+    {
+        BD909 a, b;
+        bd909_init(&a, kSampleRate);
+        bd909_init(&b, kSampleRate);
+        bd909_set(&a, 0.4f, 0.7f, 0.8f, 0.9f);
+        bd909_set(&b, 0.4f, 0.7f, 0.8f, 0.9f);
+        bd909_trigger(&a, 0.8f);
+        bd909_trigger(&b, 0.8f);
+        double e = 0.0, s2 = 0.0;
+        float blk[37];
+        for (int i = 0; i < 40000; i += 37)
+        {
+            chip_bd_run(&b, blk, 37, 0.5f);
+            for (int k = 0; k < 37; k++)
+            {
+                const float r = bd909_tick(&a) * 0.5f;
+                e += (r - blk[k]) * (r - blk[k]);
+                s2 += r * r;
+            }
+        }
+        const double snr = 10.0 * log10(s2 / (e + 1e-20));
+        CHECK(snr > 60.0, "BD block runner vs tick: SNR %.1f dB", snr);
+    }
+    {
+        SD909 a, b;
+        sd909_init(&a, nullptr, kSampleRate);
+        sd909_init(&b, nullptr, kSampleRate);
+        sd909_set(&a, 0.6f, 0.5f, 0.8f, 0.9f);
+        sd909_set(&b, 0.6f, 0.5f, 0.8f, 0.9f);
+        sd909_trigger(&a, 0.9f);
+        sd909_trigger(&b, 0.9f);
+        double e = 0.0, s2 = 0.0;
+        float blk[29];
+        for (int i = 0; i < 30000; i += 29)
+        {
+            chip_sd_run(&b, blk, 29, 0.7f);
+            for (int k = 0; k < 29; k++)
+            {
+                const float r = sd909_tick(&a) * 0.7f;
+                e += (r - blk[k]) * (r - blk[k]);
+                s2 += r * r;
+            }
+        }
+        const double snr = 10.0 * log10(s2 / (e + 1e-20));
+        CHECK(snr > 60.0, "SD block runner vs tick: SNR %.1f dB", snr);
+    }
+    {
+        // clap, rim, cowbell: run in odd-sized pieces vs the per-sample ticks
+        CLAP909 ca, cb;
+        RS909 ra, rb;
+        MetalBank ma, mb;
+        CB909 ba, bb;
+        clap909_init(&ca, nullptr, kSampleRate);
+        clap909_init(&cb, nullptr, kSampleRate);
+        rs909_init(&ra, kSampleRate);
+        rs909_init(&rb, kSampleRate);
+        metal_init(&ma, kSampleRate);
+        metal_init(&mb, kSampleRate);
+        cb909_init(&ba, &ma, kSampleRate);
+        cb909_init(&bb, &mb, kSampleRate);
+        clap909_trigger(&ca, 0.8f);
+        clap909_trigger(&cb, 0.8f);
+        rs909_trigger(&ra, 0.8f);
+        rs909_trigger(&rb, 0.8f);
+        cb909_trigger(&ba, 0.8f);
+        cb909_trigger(&bb, 0.8f);
+        double e[3] = {}, p2[3] = {};
+        float blk[3][23];
+        for (int i = 0; i < 20000; i += 23)
+        {
+            chip_clap_run(&cb, blk[0], 23, 1.0f);
+            chip_rim_run(&rb, blk[1], 23, 1.0f);
+            chip_cb_run(&mb, &bb, blk[2], 23, 1.0f);
+            for (int k = 0; k < 23; k++)
+            {
+                metal_tick(&ma);
+                const float r[3] = { clap909_tick(&ca), rs909_tick(&ra), cb909_tick(&ba) };
+                for (int v = 0; v < 3; v++)
+                {
+                    e[v] += (r[v] - blk[v][k]) * (r[v] - blk[v][k]);
+                    p2[v] += r[v] * r[v];
+                }
+            }
+        }
+        const char* nm[3] = { "clap", "rim", "cowbell" };
+        for (int v = 0; v < 3; v++)
+        {
+            const double snr = 10.0 * log10(p2[v] / (e[v] + 1e-20));
+            CHECK(snr > 50.0, "%s block runner vs tick: SNR %.1f dB", nm[v], snr);
+        }
+    }
+
+    // Distortion stages: block form (tables) vs the per-sample component path.
+    {
+        BossDrive::buildTables();
+        MackieGain::buildTables();
+        for (int level = 1; level <= 4; level++)
+        {
+            for (int kind = 0; kind < 3; kind++)
+            {
+                BossDrive da, db;
+                MackieGain ma, mb;
+                if (kind < 2)
+                {
+                    da.init((BossDrive::Model)kind);
+                    db.init((BossDrive::Model)kind);
+                    da.setLevel(level);
+                    db.setLevel(level);
+                }
+                else
+                {
+                    ma.init();
+                    mb.init();
+                    ma.setLevel(level);
+                    mb.setLevel(level);
+                }
+                double e = 0.0, s2 = 0.0;
+                float buf[64];
+                for (int i = 0; i < 20000; i += 64)
+                {
+                    for (int k = 0; k < 64; k++)
+                    {
+                        const float t = (float)(i + k) / kSampleRate;
+                        buf[k] = 0.9f * sinf(kTwoPi * 110.0f * t) * expf(-t * 3.0f);
+                    }
+                    float ref[64];
+                    for (int k = 0; k < 64; k++)
+                        ref[k] = kind < 2 ? da.process(buf[k]) : ma.process(buf[k]);
+                    if (kind < 2)
+                        db.run(buf, 64, 1.0f, 0.0f);
+                    else
+                        mb.run(buf, 64, 1.0f, 0.0f);
+                    for (int k = 0; k < 64; k++)
+                    {
+                        e += (ref[k] - buf[k]) * (ref[k] - buf[k]);
+                        s2 += ref[k] * ref[k];
+                    }
+                }
+                const double snr = 10.0 * log10(s2 / (e + 1e-20));
+                const char* nm[3] = { "SD-1", "OD-1", "Mackie" };
+                CHECK(snr > 45.0, "%s level %d block form vs component path: SNR %.1f dB", nm[kind], level, snr);
+            }
+        }
+    }
+
     // Sherman: resonance peak level and frequency vs the switched-capacitor reference.
     for (float kf = 0.45f; kf <= 0.76f; kf += 0.15f)
     {

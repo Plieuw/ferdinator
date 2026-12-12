@@ -11,6 +11,7 @@ void Engine::init(Pattern* storage)
 {
     pat = storage;
     BossDrive::buildTables(); // SD-1 / OD-1 feedback tables, once
+    MackieGain::buildTables(); // Mackie transfer curves, once
     kit.init();
     sherman.fmax = 12000.0f; // same ceiling as the hardware: the chip form costs the same at any cutoff
     sherman.init(kSampleRate);
@@ -18,6 +19,8 @@ void Engine::init(Pattern* storage)
         shCache[i] = 0xFF;
     shMix = 0.0f;
     shGateLeft = 0;
+    busDcL = busDcR = 0.0f;
+    busDcA = 1.0f - exp2Approx(-kTwoPi * 18.0f * kInvSampleRate * 1.44269504f);
     // Built-in TR-909 ROM samples for hats and cymbals (SD card files may replace them).
     for (int i = 0; i < kRomCount; i++)
         setSample(i, kRom909[i].data, kRom909[i].length, (float)kRom909[i].rate / kSampleRate);
@@ -299,9 +302,14 @@ void Engine::render(float* left, float* right, int n)
         for (int k = 0; k < kDistTypeCount; k++)
             dist[i].level[k] = pat->tracks[i].dist[k];
 
+    // Two stereo buses: dry voices, and voices whose distortion chain is on
+    // (that bus gets one DC blocker for all chains, the asymmetric clippers'
+    // offset, instead of one per chain).
     float mixL[kBlockSize], mixR[kBlockSize], v[kBlockSize];
+    float busL[kBlockSize], busR[kBlockSize];
+    bool busUsed = false;
     for (int s = 0; s < n; s++)
-        mixL[s] = mixR[s] = 0.0f;
+        mixL[s] = mixR[s] = busL[s] = busR[s] = 0.0f;
 
     // Voices, one instrument at a time over the whole block.
     for (int i = 0; i < kInstrumentCount; i++)
@@ -331,9 +339,12 @@ void Engine::render(float* left, float* right, int n)
         segR[0] = level[i] * panR[i];
         segs = 1;
 
+        // Render in runs between hits: one call per run, the voice keeps its
+        // state in registers (fd_chips.c).
         int next = 0;
-        uint16_t q = quiet[i];
-        for (int s = 0; s < n; s++)
+        uint32_t q = quiet[i];
+        int s = 0;
+        while (true)
         {
             while (next < count && hits[mine[next]].offset <= s)
             {
@@ -345,32 +356,73 @@ void Engine::render(float* left, float* right, int n)
                 segR[segs] = level[i] * panR[i];
                 segs++;
             }
-            float x = 0.0f;
-            if (active[i])
+            int end = next < count ? hits[mine[next]].offset : n;
+            if (end > n)
+                end = n;
+            if (end > s)
             {
-                x = kit.process(i);
-                if (x > 0.00003f || x < -0.00003f)
-                    q = 0;
-                else if (q < 0xFFFF)
-                    q++;
+                if (active[i])
+                    kit.run(i, v + s, end - s);
+                else
+                    for (int k = s; k < end; k++)
+                        v[k] = 0.0f;
             }
-            v[s] = x;
+            s = end;
+            if (s >= n)
+                break;
         }
-        quiet[i] = q;
-
+        float* outL = mixL;
+        float* outR = mixR;
         if (!dist[i].isIdle())
+        {
             dist[i].processBlock(v, n);
+            outL = busL;
+            outR = busR;
+            busUsed = true;
+        }
 
+        // Mix, and track the loudest sample since the last hit (voice
+        // retirement) in the same pass.
+        float pk = 0.0f;
+        const int lastHit = segs > 1 ? segStart[segs - 1] : 0;
         for (int g = 0; g < segs; g++)
         {
             const int a = segStart[g], b = g + 1 < segs ? segStart[g + 1] : n;
             const float gl = segL[g], gr = segR[g];
+            if (g == segs - 1 && segs > 1)
+                pk = 0.0f; // only after the last hit counts
             for (int s = a; s < b; s++)
             {
-                mixL[s] += v[s] * gl;
-                mixR[s] += v[s] * gr;
+                const float x = v[s];
+                outL[s] += x * gl;
+                outR[s] += x * gr;
+                const float ax = absf(x);
+                pk = ax > pk ? ax : pk;
             }
         }
+        if (pk > 0.00003f)
+            q = 0;
+        else if (segs == 1)
+            q += (uint32_t)n;
+        else
+            q = (uint32_t)(n - lastHit);
+        quiet[i] = (uint16_t)(q > 0xFFFF ? 0xFFFF : q);
+    }
+
+    if (busUsed || busDcL != 0.0f || busDcR != 0.0f)
+    {
+        float zl = busDcL, zr = busDcR;
+        const float a = busDcA;
+        for (int s = 0; s < n; s++)
+        {
+            zl += a * (busL[s] - zl);
+            zr += a * (busR[s] - zr);
+            mixL[s] += busL[s] - zl;
+            mixR[s] += busR[s] - zr;
+        }
+        // flush to exact zero once the bus is silent and settled
+        busDcL = (!busUsed && absf(zl) < 1e-9f) ? 0.0f : zl;
+        busDcR = (!busUsed && absf(zr) < 1e-9f) ? 0.0f : zr;
     }
 
     const float master = masterLevel * 1.2f;
@@ -379,28 +431,49 @@ void Engine::render(float* left, float* right, int n)
     const float shTarget = pat->sherman[kShOn] ? 1.0f : 0.0f;
     const bool sh = shMix > 0.0001f || shTarget > 0.0f;
 
+    // Master: Sherman (when on or fading), saturator, peak. Locals only, so
+    // the stores to left/right cannot force member reloads.
+    float pkL = 0.0f, pkR = 0.0f;
+    if (sh)
+    {
+        // Mono filterbank on the mix (+-1 full scale ~ +-2 V at its input),
+        // run over the block in pieces split where its gate closes.
+        float mono[kBlockSize];
+        for (int s = 0; s < n; s++)
+            mono[s] = mixL[s] + mixR[s];
+        int s0 = 0;
+        if (shGateLeft > 0 && shGateLeft <= n)
+        {
+            sherman.run(mono, shGateLeft);
+            sherman.gate(false);
+            s0 = shGateLeft;
+            shGateLeft = 0;
+        }
+        else if (shGateLeft > n)
+            shGateLeft -= n;
+        sherman.run(mono + s0, n - s0);
+        // CAL: x0.16 brings open filters at unity INPUT back to the dry level.
+        float m = shMix;
+        for (int s = 0; s < n; s++)
+        {
+            m += (shTarget - m) * 0.002f;
+            const float wet = mono[s] * 0.16f;
+            mixL[s] += (wet - mixL[s]) * m;
+            mixR[s] += (wet - mixR[s]) * m;
+        }
+        shMix = m;
+    }
     for (int s = 0; s < n; s++)
     {
-        float l = mixL[s], r = mixR[s];
-        if (sh)
-        {
-            shMix += (shTarget - shMix) * 0.002f;
-            if (shGateLeft > 0 && --shGateLeft == 0)
-                sherman.gate(false);
-            // Mono filterbank on the mix (+-1 full scale ~ +-2 V at its input).
-            // CAL: x0.16 brings open filters at unity INPUT back to the dry level.
-            const float wet = sherman.tick(l + r) * 0.16f;
-            l += (wet - l) * shMix;
-            r += (wet - r) * shMix;
-        }
-        l = softClip(l * master);
-        r = softClip(r * master);
+        const float l = softClip(mixL[s] * master);
+        const float r = softClip(mixR[s] * master);
         left[s] = l;
         right[s] = r;
-        const float a = absf(l) > absf(r) ? absf(l) : absf(r);
-        if (a > blockPeak)
-            blockPeak = a;
+        const float al = absf(l), ar = absf(r);
+        pkL = al > pkL ? al : pkL;
+        pkR = ar > pkR ? ar : pkR;
     }
+    blockPeak = pkL > pkR ? pkL : pkR;
 
     // Retire voices that stayed silent for ~0.1 s (their tick costs nothing then).
     for (int i = 0; i < kInstrumentCount; i++)

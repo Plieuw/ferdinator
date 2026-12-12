@@ -6,6 +6,8 @@
 
 #include <stdint.h>
 
+#include "fd_fixed.h"
+
 namespace fd
 {
 
@@ -25,8 +27,42 @@ inline float absf(float x)
     return x < 0.0f ? -x : x;
 }
 
-// Sine of a normalised phase (0..1 = one cycle). 1024-point table, linear interpolation.
-float sinPhase(float phase);
+// Sine of a normalised phase (0..1 = one cycle). 1024-point table in RAM,
+// linear interpolation.
+constexpr int kSinTableSize = 1024;
+extern float gSin[kSinTableSize + 1];
+inline float sinPhase(float phase)
+{
+    phase -= (float)(int)phase;
+    if (phase < 0.0f)
+        phase += 1.0f;
+    const float pos = phase * (float)kSinTableSize;
+    int idx = (int)pos;
+    if (idx >= kSinTableSize)
+        idx = kSinTableSize - 1;
+    const float frac = pos - (float)idx;
+    return gSin[idx] + (gSin[idx + 1] - gSin[idx]) * frac;
+}
+
+// Sine for a phase in [0, 31): DDS-style, the phase as Q26 fixed point, the
+// table address is the top bits masked to the table size (wrap for free).
+inline float sinPos(float phase)
+{
+    const uint32_t q = (uint32_t)(int32_t)(phase * 67108864.0f); // 2^26 = 1024 * 65536
+    const uint32_t k = (q >> 16) & (kSinTableSize - 1);
+    const float f = (float)(q & 0xFFFFu) * (1.0f / 65536.0f);
+    return gSin[k] + f * (gSin[k + 1] - gSin[k]);
+}
+
+// Shared saturator table ("one saturator ROM" for the whole chip): the
+// rational tanh u(27+u^2)/(27+9u^2) over u in [-3, 3]. Used by softClip() and
+// the bass drum's IC11a (fd_chips.c). Filled at start-up.
+constexpr int kSatN = 256;
+extern "C" float fd_sat_lut[kSatN + 2];
+inline float satLookup(float u) // u clamped to [-3, 3] -> [-1, 1]
+{
+    return fd_lerp256(fd_sat_lut, fd_q16_256((u + 3.0f) * (kSatN / 6.0f)));
+}
 
 // 2^x for x in roughly [-16, 16]; used to turn musical amounts into rates.
 float exp2Approx(float x);
@@ -40,15 +76,49 @@ inline float decayCoef(float seconds)
     return exp2Approx(-9.96578428f / (seconds * kSampleRate));
 }
 
+// "Log converter" table addressing for static curves that span a large
+// range (diode currents, high-gain clippers): the float bit pattern of
+// 1 + |x|/x0 is a piecewise-linear log2 of it (exponent + mantissa bits), so
+// the address is one integer subtract and shift, linear near zero and
+// logarithmic above x0. 16 steps per octave over 18 octaves; a table holds
+// the positive half, then the negative half (kLogN + 1 entries each).
+constexpr int kLogStepBits = 4;
+constexpr int kLogShift = 23 - kLogStepBits;
+constexpr int kLogN = 18 << kLogStepBits; // 288 intervals per half
+constexpr int32_t kLogMax = (kLogN << kLogShift) - 1;
+constexpr int kLogTableSize = 2 * (kLogN + 1);
+
+inline float logTableLookup(const float* tab, float x, float invX0)
+{
+    const float* t = x < 0.0f ? tab + (kLogN + 1) : tab;
+    union
+    {
+        float f;
+        int32_t i;
+    } u = { (x < 0.0f ? -x : x) * invX0 + 1.0f };
+    int32_t d = u.i - 0x3F800000;
+    d = d > kLogMax ? kLogMax : d;
+    const int n = d >> kLogShift;
+    const float fr = (float)(d & ((1 << kLogShift) - 1)) * (1.0f / (float)(1 << kLogShift));
+    return t[n] + (t[n + 1] - t[n]) * fr;
+}
+
+// |x| at table entry n (for building tables)
+inline float logTableX(int n, float x0)
+{
+    union
+    {
+        int32_t i;
+        float f;
+    } u = { 0x3F800000 + (n << kLogShift) };
+    return (u.f - 1.0f) * x0;
+}
+
 // Smooth saturator: x*(27+x^2)/(27+9x^2), ~tanh for |x|<3, clamped beyond.
+// (table form: no 14-cycle VDIV per sample)
 inline float softClip(float x)
 {
-    if (x > 3.0f)
-        return 1.0f;
-    if (x < -3.0f)
-        return -1.0f;
-    const float x2 = x * x;
-    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+    return satLookup(x);
 }
 
 // xorshift32 white noise in [-1, 1).

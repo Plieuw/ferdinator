@@ -35,6 +35,9 @@ struct BossDrive
     void init(Model m);
     void setLevel(int level); // 1..4: DRIVE pot from low to fully up
     float process(float x);   // x: +-1 full scale = +-1 V into the pedal
+    // Block form (the engine's path): x[] in place, wet/dry mix m0 + s*dm
+    // (clamped to 1), state in registers for the whole run.
+    void run(float* x, int n, float m0, float dm);
 
   private:
     Model model = kSD1;
@@ -43,6 +46,7 @@ struct BossDrive
     float il = 0.0f;
     float iF = 0.0f;    // loop current after the 51 pF pole
     float aF = 1.0f;
+    float legInv = 0.0f; // 1 / (R_leg + T/2C): the gain-leg solve without a division
     const float* table = nullptr;
     float tone = 0.0f;  // output low-pass state
     float aTone = 0.5f;

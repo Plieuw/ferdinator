@@ -5,9 +5,11 @@
 namespace fd
 {
 
+extern "C" float fd_sat_lut[kSatN + 2];
+float fd_sat_lut[kSatN + 2];
+
 namespace
 {
-constexpr int kSinTableSize = 1024;
 
 // Compile-time sine (Taylor series after range reduction): the table lands in
 // flash instead of taking 4 KB of the original Tracker's scarce internal RAM.
@@ -38,22 +40,30 @@ struct SinTable
     }
 };
 
-constexpr SinTable kSinTable{};
+constexpr SinTable kSinTableRom{};
+
+// Start-up copies into internal RAM (SRAM_U, zero wait state): per-sample
+// table reads from flash would go through the MK66's 8 KB code cache and
+// push the DSP code out of it.
+struct TableInit
+{
+    TableInit()
+    {
+        for (int i = 0; i <= kSinTableSize; i++)
+            gSin[i] = kSinTableRom.v[i];
+        for (int i = 0; i <= kSatN + 1; i++)
+        {
+            float u = -3.0f + 6.0f * (float)i / kSatN;
+            if (u > 3.0f)
+                u = 3.0f;
+            fd_sat_lut[i] = u * (27.0f + u * u) / (27.0f + 9.0f * u * u);
+        }
+    }
+};
+TableInit tableInit;
 } // namespace
 
-float sinPhase(float phase)
-{
-    phase -= (float)(int)phase;
-    if (phase < 0.0f)
-        phase += 1.0f;
-    const float pos = phase * (float)kSinTableSize;
-    int idx = (int)pos;
-    if (idx >= kSinTableSize)
-        idx = kSinTableSize - 1;
-    const float frac = pos - (float)idx;
-    const float* t = kSinTable.v;
-    return t[idx] + (t[idx + 1] - t[idx]) * frac;
-}
+float gSin[kSinTableSize + 1];
 
 float exp2Approx(float x)
 {

@@ -31,14 +31,10 @@ constexpr float BLEED_F0 = 8000.0f, BLEED_F1 = 20000.0f;
 constexpr float FC_LOG2_MIN = 1.0f;
 const float kHarmDiv[12] = { 1.0f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 16.0f };
 
-inline float padet(float v)
-{
-    v = clampf(v, -3.0f, 3.0f);
-    return v * (27.0f + v * v) / (27.0f + 9.0f * v * v);
-}
+// the same rational tanh as padet(), from the shared saturator table
 inline float tube(float u)
 {
-    return u >= 0.0f ? POS_SAT * padet(u * (1.0f / POS_SAT)) : NEG_SAT * padet(u * (1.0f / NEG_SAT));
+    return u >= 0.0f ? POS_SAT * satLookup(u * (1.0f / POS_SAT)) : NEG_SAT * satLookup(u * (1.0f / NEG_SAT));
 }
 inline float hardclip(float v)
 {
@@ -102,11 +98,12 @@ void ShermanChip::init(float rate)
     gateOn = false;
     inK = -1.0f;
     smInit = false;
+    ctlLeft = 0;
     rectDc = 0.0f;
     dcX = dcY = 0.0f;
     aDc = rcCoef(1.0f / (kTwoPi * 5.0f), dt);
     aRdc = rcCoef(1.0f / (kTwoPi * 8.0f), dt);
-    aSm = rcCoef(0.012f, dt);
+    aSm = rcCoef(0.012f, dt * (float)kCtl);
     update();
 }
 
@@ -115,9 +112,11 @@ void ShermanChip::update()
     damp1 = knobDamp(k_r1, Q1_MAX_DAMP);
     damp2 = knobDamp(k_r2, Q2_MAX_DAMP);
     const float attLn = 1.0986123f; // ln(1.5 / 0.5): attack overshoots to 1.5
-    aAtt = rcCoef(knobTime(k_a) / attLn, dt);
-    aDec = rcCoef(knobTime(k_d) / 4.6f, dt);
-    aRel = rcCoef(knobTime(k_r) / 4.6f, dt);
+    // envelope and knob glide run at the control rate (every kCtl samples)
+    const float cdt = dt * (float)kCtl;
+    aAtt = rcCoef(knobTime(k_a) / attLn, cdt);
+    aDec = rcCoef(knobTime(k_d) / 4.6f, cdt);
+    aRel = rcCoef(knobTime(k_r) / 4.6f, cdt);
     const float top = 0.42f * fs; // zero-delay filters are stable up to Nyquist; tan() fit to 0.44 fs
     if (fmax > top)
         fmax = top;
@@ -158,61 +157,12 @@ void ShermanChip::coefs(Filter& f, float fc, float damp)
     f.bleedAmp = k_bleed * BLEED_V * (fade > 0.0f ? fade : 0.0f);
 }
 
-float ShermanChip::process(Filter& f, float x)
+// One integrated filterbank pass over a mono buffer (in place): drive,
+// then at the control rate (every kCtl samples, like the CV side of the
+// chip) the ADSR, knob glide and both filters' coefficients, and per sample
+// the two zero-delay SVFs with their sample-and-hold and clock bleed.
+void ShermanChip::controlTick()
 {
-    // zero-delay SVF (trapezoidal), states soft-limited like the chip's integrators
-    const float g = f.g;
-    const float hp = (x - (f.k + g) * f.s1 - f.s2) * f.a1;
-    const float bp = g * hp + f.s1;
-    const float lp = g * bp + f.s2;
-    f.s1 = scLim(g * hp + bp);
-    f.s2 = scLim(g * bp + lp);
-    // sampled-data output: held at the clock while the clock is below the sample
-    // rate, plus the clock's feedthrough (fades out between 8 and 20 kHz)
-    if (f.fclk < fs)
-    {
-        f.ph += f.fclk * dt;
-        if (f.ph >= 1.0f)
-        {
-            f.ph -= (float)(int)f.ph;
-            f.held = lp;
-        }
-        f.bleed = f.ph < 0.5f ? f.bleedAmp : -f.bleedAmp;
-        f.y = f.held;
-    }
-    else
-    {
-        f.bleed = 0.0f;
-        f.y = lp;
-    }
-    return f.y;
-}
-
-float ShermanChip::tick(float x)
-{
-    // input level and drive (tube, OVER stage, rectifier), as in sherman.c
-    if (k_in != inK)
-    {
-        inK = k_in;
-        inG = exp2Approx((k_in * 60.0f - 20.0f) * 0.16609640f);
-    }
-    const float ov = k_in > OVER_K0 ? (k_in - OVER_K0) * (1.0f / (1.0f - OVER_K0)) : 0.0f;
-    const float rho = k_in > RECT_K0 ? (k_in - RECT_K0) * (1.0f / (1.0f - RECT_K0)) : 0.0f;
-    float u = x * inG * (1.0f / VK_IN);
-    if (rho > 0.0f && u < 0.0f)
-        u *= 1.0f - 2.0f * rho; // half-wave .. full-wave (octave up)
-    float d = tube(u) * (VK_IN * OD_OUT);
-    if (ov > 0.0f)
-        d = hardclip(d * (1.0f + (OVER_G - 1.0f) * ov * ov));
-    if (rho > 0.0f)
-    {
-        rectDc = d + aRdc * (rectDc - d);
-        d -= rectDc;
-    }
-    else
-        rectDc = 0.0f;
-
-    // ADSR: one capacitor
     if (envStage == 1)
     {
         env = 1.5f + aAtt * (env - 1.5f);
@@ -231,7 +181,6 @@ float ShermanChip::tick(float x)
     else if (envStage == 3)
         env *= aRel;
 
-    // cutoffs: glide on knob moves, recomputed every 4th sample
     if (!smInit)
     {
         smF1 = k_f1;
@@ -240,22 +189,102 @@ float ShermanChip::tick(float x)
     }
     smF1 = k_f1 + aSm * (smF1 - k_f1);
     smF2 = k_f2 + aSm * (smF2 - k_f2);
-    if ((fcCount++ & 3u) == 0u)
-    {
-        fc1 = clampf(modFc(smF1, k_env1), 0.3f, fmax);
-        fc2 = harm > 0 ? fc1 / kHarmDiv[harm] : clampf(modFc(smF2, k_env2), 0.3f, fmax);
-        coefs(f1, fc1, damp1);
-        coefs(f2, fc2, damp2);
-    }
+    fc1 = clampf(modFc(smF1, k_env1), 0.3f, fmax);
+    fc2 = harm > 0 ? fc1 / kHarmDiv[harm] : clampf(modFc(smF2, k_env2), 0.3f, fmax);
+    coefs(f1, fc1, damp1);
+    coefs(f2, fc2, damp2);
+}
 
-    const float y1 = process(f1, d);
-    const float in2 = (1.0f - k_ser) * d + k_ser * y1;
-    const float y2 = process(f2, in2);
-    const float y = (1.0f - k_ser) * (y1 + f1.bleed) + y2 + f2.bleed;
-    const float yo = aDc * (dcY + y - dcX);
-    dcX = y;
-    dcY = yo;
-    return yo;
+struct SvfState
+{
+    float s1, s2, g, k, a1, fclk, bleedAmp, held, ph, bleed;
+};
+
+static inline float svf(SvfState& f, float x, float fs, float dt)
+{
+    const float g = f.g;
+    const float hp = (x - (f.k + g) * f.s1 - f.s2) * f.a1;
+    const float bp = g * hp + f.s1;
+    const float lp = g * bp + f.s2;
+    f.s1 = scLim(g * hp + bp);
+    f.s2 = scLim(g * bp + lp);
+    if (f.fclk < fs)
+    {
+        f.ph += f.fclk * dt;
+        if (f.ph >= 1.0f)
+        {
+            f.ph -= (float)(int)f.ph;
+            f.held = lp;
+        }
+        f.bleed = f.ph < 0.5f ? f.bleedAmp : -f.bleedAmp;
+        return f.held;
+    }
+    f.bleed = 0.0f;
+    return lp;
+}
+
+void ShermanChip::run(float* x, int n)
+{
+    if (k_in != inK)
+    {
+        inK = k_in;
+        inG = exp2Approx((k_in * 60.0f - 20.0f) * 0.16609640f);
+    }
+    const float ov = k_in > OVER_K0 ? (k_in - OVER_K0) * (1.0f / (1.0f - OVER_K0)) : 0.0f;
+    const float rho = k_in > RECT_K0 ? (k_in - RECT_K0) * (1.0f / (1.0f - RECT_K0)) : 0.0f;
+    const float uG = inG * (1.0f / VK_IN), rectK = 1.0f - 2.0f * rho;
+    const float ovG = 1.0f + (OVER_G - 1.0f) * ov * ov;
+    const float ser = k_ser, par = 1.0f - k_ser;
+    float rdc = rho > 0.0f ? rectDc : 0.0f;
+    const float ardc = aRdc, adc = aDc;
+    float dx = dcX, dy = dcY;
+    int s = 0;
+    while (s < n)
+    {
+        if (ctlLeft <= 0)
+        {
+            controlTick();
+            ctlLeft = kCtl;
+        }
+        int end = s + ctlLeft;
+        if (end > n)
+            end = n;
+        ctlLeft -= end - s;
+        SvfState a = { f1.s1, f1.s2, f1.g, f1.k, f1.a1, f1.fclk, f1.bleedAmp, f1.held, f1.ph, f1.bleed };
+        SvfState b = { f2.s1, f2.s2, f2.g, f2.k, f2.a1, f2.fclk, f2.bleedAmp, f2.held, f2.ph, f2.bleed };
+        for (; s < end; s++)
+        {
+            float u = x[s] * uG;
+            if (rho > 0.0f && u < 0.0f)
+                u *= rectK; // half-wave .. full-wave (octave up)
+            float d = tube(u) * (VK_IN * OD_OUT);
+            if (ov > 0.0f)
+                d = hardclip(d * ovG);
+            if (rho > 0.0f)
+            {
+                rdc = d + ardc * (rdc - d);
+                d -= rdc;
+            }
+            const float y1 = svf(a, d, fs, dt);
+            const float y2 = svf(b, par * d + ser * y1, fs, dt);
+            const float y = par * (y1 + a.bleed) + y2 + b.bleed;
+            const float yo = adc * (dy + y - dx);
+            dx = y;
+            dy = yo;
+            x[s] = yo;
+        }
+        f1.s1 = a.s1; f1.s2 = a.s2; f1.held = a.held; f1.ph = a.ph; f1.bleed = a.bleed;
+        f2.s1 = b.s1; f2.s2 = b.s2; f2.held = b.held; f2.ph = b.ph; f2.bleed = b.bleed;
+    }
+    rectDc = rdc;
+    dcX = dx;
+    dcY = dy;
+}
+
+float ShermanChip::tick(float x)
+{
+    run(&x, 1);
+    return x;
 }
 
 } // namespace fd

@@ -11,7 +11,9 @@
 - Full build: `tools/build_firmware.sh` (GCC 10.3, as in CI).
   `SETUP_ONLY=1` prepares `build/tracker-ce/ferdinator-app` without building.
 - Audio path: no heap, locks, SD access or `double`. Audio callbacks can come
-  before `init()`.
+  before `init()`. No divisions in per-sample loops (VDIV = 14 cycles on the
+  M4F); check DSP changes with `make -C test/m4 cycles` (QEMU + M4 timings).
+- `dsp/nh/*.c` are compiled only through `dsp/fd_chips.c` (one unit).
 - One display frame holds ~2040 words (RAM_DL 8 KB); rings show at most 32
   steps each.
 - `.ptf` names: `PolyendTrac*`, at most 31 characters.

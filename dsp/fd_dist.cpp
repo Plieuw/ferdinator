@@ -7,11 +7,6 @@ namespace
 {
 const char* const kDistNames[kDistTypeCount] = { "SD-1", "MACKIE", "FOLD", "OD-1", "FM", "CRUSH" };
 
-inline float floorf_(float x)
-{
-    int i = (int)x;
-    return (float)(((float)i > x) ? i - 1 : i);
-}
 } // namespace
 
 const char* distName(int type)
@@ -44,7 +39,6 @@ void DistChain::processBlock(float* x, int n)
     if (!configured)
     {
         envFollow.setCutoff(120.0f);
-        dcBlock.setCutoff(18.0f);
         mackie.init();
         sd1.init(BossDrive::kSD1);
         od1.init(BossDrive::kOD1);
@@ -76,12 +70,6 @@ void DistChain::processBlock(float* x, int n)
         return;
     const float inv = 1.0f / (float)n;
 
-    // Wet/dry crossfade of the modelled stages while they switch on or off.
-    auto mixOf = [&](int k, int lvl, int s) {
-        const float a = a0[k] + (a1[k] - a0[k]) * (float)s * inv;
-        const float m = a * kDistLevels / (float)lvl;
-        return m > 1.0f ? 1.0f : m;
-    };
 
     // 1. Boss SD-1 clipping amp
     if (a0[kOverdrive] > 0.0005f || a1[kOverdrive] > 0.0005f)
@@ -89,12 +77,10 @@ void DistChain::processBlock(float* x, int n)
         if (level[kOverdrive])
             driveLevel = level[kOverdrive] > kDistLevels ? kDistLevels : level[kOverdrive];
         sd1.setLevel(driveLevel);
-        const bool full = a0[kOverdrive] * kDistLevels >= driveLevel && a1[kOverdrive] * kDistLevels >= driveLevel;
-        for (int s = 0; s < n; s++)
-        {
-            const float wet = sd1.process(x[s]);
-            x[s] = full ? wet : x[s] + (wet - x[s]) * mixOf(kOverdrive, driveLevel, s);
-        }
+        // wet/dry ramp over the block (crossfade while the stage switches)
+        const float sc = (float)kDistLevels / (float)driveLevel;
+        const float m0 = a0[kOverdrive] * sc, dm = (a1[kOverdrive] - a0[kOverdrive]) * sc * inv;
+        sd1.run(x, n, m0, dm);
     }
 
     // 2. Mackie 1202 TRIM + GAIN
@@ -103,22 +89,22 @@ void DistChain::processBlock(float* x, int n)
         if (level[kGain])
             gainLevel = level[kGain] > kDistLevels ? kDistLevels : level[kGain];
         mackie.setLevel(gainLevel);
-        const bool full = a0[kGain] * kDistLevels >= gainLevel && a1[kGain] * kDistLevels >= gainLevel;
-        for (int s = 0; s < n; s++)
-        {
-            const float wet = mackie.process(x[s]);
-            x[s] = full ? wet : x[s] + (wet - x[s]) * mixOf(kGain, gainLevel, s);
-        }
+        // wet/dry ramp over the block (crossfade while the stage switches)
+        const float sc = (float)kDistLevels / (float)gainLevel;
+        const float m0 = a0[kGain] * sc, dm = (a1[kGain] - a0[kGain]) * sc * inv;
+        mackie.run(x, n, m0, dm);
     }
 
     // 3. Wavefolder: triangle fold, identity for |x| <= 1 at zero gain.
     if (a0[kFold] > 0.0005f || a1[kFold] > 0.0005f)
     {
-        for (int s = 0; s < n; s++)
+        float a = a0[kFold];
+        const float da = (a1[kFold] - a0[kFold]) * inv;
+        for (int s = 0; s < n; s++, a += da)
         {
-            const float a = a0[kFold] + (a1[kFold] - a0[kFold]) * (float)s * inv;
-            const float v = x[s] * (1.0f + a * 6.0f) * 0.25f + 0.25f;
-            const float f = v - floorf_(v);
+            // +64 keeps v positive (|x| < 36), so (int) truncation is the floor
+            const float v = x[s] * (1.0f + a * 6.0f) * 0.25f + 0.25f + 64.0f;
+            const float f = v - (float)(int)v;
             x[s] = 1.0f - 4.0f * absf(f - 0.5f);
         }
     }
@@ -129,29 +115,31 @@ void DistChain::processBlock(float* x, int n)
         if (level[kShape])
             odLevel = level[kShape] > kDistLevels ? kDistLevels : level[kShape];
         od1.setLevel(odLevel);
-        const bool full = a0[kShape] * kDistLevels >= odLevel && a1[kShape] * kDistLevels >= odLevel;
-        for (int s = 0; s < n; s++)
-        {
-            const float wet = od1.process(x[s]);
-            x[s] = full ? wet : x[s] + (wet - x[s]) * mixOf(kShape, odLevel, s);
-        }
+        // wet/dry ramp over the block (crossfade while the stage switches)
+        const float sc = (float)kDistLevels / (float)odLevel;
+        const float m0 = a0[kShape] * sc, dm = (a1[kShape] - a0[kShape]) * sc * inv;
+        od1.run(x, n, m0, dm);
     }
 
     // 5. FM distortion: the drum phase-modulates an internal sine carrier,
     //    gated by the drum's own envelope so silence stays silent.
     if (a0[kFm] > 0.0005f || a1[kFm] > 0.0005f)
     {
-        for (int s = 0; s < n; s++)
+        float a = a0[kFm], ph = fmPhase, env = envFollow.z;
+        const float da = (a1[kFm] - a0[kFm]) * inv, ea = envFollow.a;
+        for (int s = 0; s < n; s++, a += da)
         {
-            const float a = a0[kFm] + (a1[kFm] - a0[kFm]) * (float)s * inv;
-            fmPhase += (160.0f + a * 1500.0f) * kInvSampleRate;
-            if (fmPhase >= 1.0f)
-                fmPhase -= 1.0f;
-            const float env = envFollow.lp(absf(x[s]));
-            const float fm = sinPhase(fmPhase + a * 1.8f * x[s]) * env * 2.0f;
+            const float in = x[s];
+            ph += (160.0f + a * 1500.0f) * kInvSampleRate;
+            ph = ph >= 1.0f ? ph - 1.0f : ph;
+            env += ea * (absf(in) - env);
+            // ph + a*1.8*in + 8 stays in [0, 31) for |in| < 6
+            const float fm = sinPos(ph + a * 1.8f * in + 8.0f) * env * 2.0f;
             const float wet = a * 0.85f;
-            x[s] = x[s] * (1.0f - wet) + fm * wet;
+            x[s] = in + (fm - in) * wet;
         }
+        fmPhase = ph;
+        envFollow.z = env;
     }
 
     // 6. Bitcrusher: bit depth and sample-rate reduction.
@@ -161,21 +149,24 @@ void DistChain::processBlock(float* x, int n)
         const int hold = 1 + (int)(a * a * 15.0f);
         const float steps = exp2Approx(14.0f - a * 11.5f); // ~16k .. ~6 levels
         const float inv = 1.0f / steps;
+        int hc = holdCount;
+        float h = held;
         for (int s = 0; s < n; s++)
         {
-            if (--holdCount <= 0)
+            if (--hc <= 0)
             {
-                holdCount = hold;
+                hc = hold;
                 const float q = x[s] * steps;
-                held = (float)(int)(q + (q >= 0.0f ? 0.5f : -0.5f)) * inv;
+                h = (float)(int)(q + (q >= 0.0f ? 0.5f : -0.5f)) * inv;
             }
-            x[s] = held;
+            x[s] = h;
         }
+        holdCount = hc;
+        held = h;
     }
 
-    // Asymmetric stages create DC; remove it, then keep the result in range.
-    for (int s = 0; s < n; s++)
-        x[s] = clampf(dcBlock.hp(x[s]), -1.5f, 1.5f);
+    // The DC the asymmetric stages create is removed once on the engine's
+    // distortion bus (all chains together), not per chain.
 }
 
 } // namespace fd

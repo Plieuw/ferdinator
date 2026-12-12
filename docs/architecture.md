@@ -63,10 +63,33 @@ perfectly:
 - UI -> audio: single-byte/float stores into the pattern plus a lock-free
   queue for pad hits and transport.
 - Sequencer timing is counted in samples; drawing cannot move a hit.
-- DSP is written in "chip" form: component models are kept as references
-  (`bd909_tick_ref`, `dsp/nh/sherman.c`) and the engine runs folded versions
-  (merged tables, start-up solved diode tables, integrated Sherman SVF chip,
-  block rendering). Host tests compare chip and reference.
+- DSP is written in "chip" form for the MK66 (see below): component models
+  are kept as references (`*_tick`, `bd909_tick_ref`, `dsp/nh/sherman.c`,
+  `BossDrive::process`, `MackieGain::process`) and the engine runs folded
+  block versions. Host tests compare chip and reference.
+
+## The MK66 as a DSP chip
+
+- Cortex-M4F at 180 MHz: single-precision FPU (no double), VADD/VMUL 1
+  cycle, VFMA 3, VDIV/VSQRT 14, VLDR/VSTR 2; DSP extension (USAT/SSAT,
+  SIMD 16-bit). Budget at 44.1 kHz: ~4080 cycles per sample.
+- Flags (`MATHFLAGS` in `firmware/base/makefile`, also used by the tests):
+  `-ffp-contract=off` (no VFMA), `-freciprocal-math` (constant divisions
+  become multiplications), `-fno-math-errno -fno-trapping-math
+  -fno-signed-zeros`.
+- `dsp/fd_chips.c` compiles the `nh/` voice models as one unit and gives
+  each voice a block runner with its state in locals (= FPU registers);
+  `Kit::run()` is one call per run between hits.
+- Tables: shared saturator (`fd_sat_lut`), sine (`gSin`), SD-1/OD-1 feedback
+  and Mackie transfer curves on the log-converter axis (`logTableLookup`),
+  all in SRAM_U (`.bss` of libTracker, zero wait state). Code stays in
+  flash behind the 8 KB code cache: block processing runs each loop 128
+  times per fetch, so the misses cost ~1 % (estimate); SRAM_L (21 KB free,
+  shared with the platform) is left alone.
+- Measuring: `make -C test/m4 run` (instructions per sample with SysTick in
+  QEMU mps2-an386) and `make -C test/m4 cycles` (QEMU trace weighted with
+  M4 timings, per function; `LINES_FOR=fn` per source line). Not hardware:
+  the Tracker's DWT meter on the SYSTEM screen is the real number.
 - Audio callbacks can arrive before `init()`; they output silence until the
   engine is ready.
 

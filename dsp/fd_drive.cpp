@@ -64,11 +64,11 @@ constexpr float OD_LEG_R = 4.7e3f;  // ASSUMED same as SD-1
 constexpr float OD_LP_HZ = 3400.0f; // ASSUMED fixed output RC low-pass
 constexpr float XOVER_V = 0.012f;   // RC3403A class-B crossover dead zone (CAL)
 
-// Feedback table: vd as a function of y = sign(i) * log2(1 + |i| / I0).
-constexpr int kTabN = 512;
+// Feedback tables: vd(i) on the log-converter axis (fd_dsp.h,
+// logTableLookup): no log polynomial per sample, one integer subtract and
+// shift. |i| up to ~2.6 mA, one half per current sign.
 constexpr float I0 = 1e-8f;
-constexpr float Y_MAX = 18.0f; // |i| up to ~2.6 mA
-float tables[2][5][kTabN + 1];
+float tables[2][4][kLogTableSize]; // [model][level-1]
 bool tablesReady = false;
 
 float solveVd(float i, float rf)
@@ -88,18 +88,9 @@ float solveVd(float i, float rf)
     return 0.5f * (lo + hi);
 }
 
-// log2(x) for x >= 1, ~1e-4 accurate (exponent bits + cubic)
-inline float log2Fast(float x)
+inline float lookVd(const float* tab, float f)
 {
-    union
-    {
-        float f;
-        int32_t i;
-    } u = { x };
-    const float e = (float)((u.i >> 23) & 0xFF) - 127.0f;
-    u.i = (u.i & 0x007FFFFF) | 0x3F800000; // mantissa in [1, 2)
-    const float m = u.f - 1.0f;
-    return e + m * (1.4425449f + m * (-0.7181452f + m * 0.2729950f));
+    return logTableLookup(tab, f, 1.0f / I0);
 }
 } // namespace
 
@@ -112,12 +103,11 @@ void BossDrive::buildTables()
         {
             const float pos = model == kOD1 ? kOdPos[level] : kDrivePos[level];
             const float rf = R_MIN + R_DRIVE * taperA(pos);
-            for (int n = 0; n <= kTabN; n++)
+            for (int n = 0; n <= kLogN; n++)
             {
-                const float y = -Y_MAX + 2.0f * Y_MAX * (float)n / kTabN;
-                const float a = y < 0.0f ? -y : y;
-                const float i = (y < 0.0f ? -1.0f : 1.0f) * I0 * (exp2Approx(a) - 1.0f);
-                tables[model][level][n] = solveVd(i, rf);
+                const float i = logTableX(n, I0);
+                tables[model][level - 1][n] = solveVd(i, rf);
+                tables[model][level - 1][kLogN + 1 + n] = solveVd(-i, rf);
             }
         }
     tablesReady = true;
@@ -149,7 +139,8 @@ void BossDrive::setLevel(int level)
     inScale = od ? kOdIn[level] : kDriveIn[level];
     // The diodes hold the output near +-0.6..1.2 V: bring that back to ~+-0.85.
     outScale = od ? kOdOut[level] : kDriveOut[level];
-    table = tablesReady ? tables[od ? 1 : 0][level] : nullptr;
+    table = tablesReady ? tables[od ? 1 : 0][level - 1] : nullptr;
+    legInv = 1.0f / ((od ? OD_LEG_R : R_LEG) + kT / (2.0f * C_LEG));
     // 51 pF across DRIVE: one pole at 1 / (2 pi Rf Cf) on the loop current
     const float fc = 1.0f / (kTwoPi * rf * C_FB);
     aF = fc > 0.45f * kSampleRate ? 1.0f : 1.0f - exp2Approx(-kTwoPi * fc * kInvSampleRate * 1.44269504f);
@@ -161,26 +152,13 @@ float BossDrive::process(float x)
 
     // Gain leg R_LEG + C_LEG to ground, trapezoidal: current into it from V- = v.
     const float k = kT / (2.0f * C_LEG);
-    const float rLeg = model == kOD1 ? OD_LEG_R : R_LEG;
-    const float iLeg = (v - gl - k * il) / (rLeg + k);
+    const float iLeg = (v - gl - k * il) * legInv;
     gl += k * (iLeg + il);
     il = iLeg;
 
     // Feedback network from the table: vd(i) with i the loop current.
     iF += aF * (iLeg - iF);
-    float vd = 0.0f;
-    if (table)
-    {
-        const float a = iF < 0.0f ? -iF : iF;
-        float y = log2Fast(1.0f + a * (1.0f / I0));
-        float pos = (Y_MAX + (iF < 0.0f ? -y : y)) * (kTabN / (2.0f * Y_MAX));
-        if (pos < 0.0f)
-            pos = 0.0f;
-        if (pos > (float)kTabN - 0.001f)
-            pos = (float)kTabN - 0.001f;
-        const int n = (int)pos;
-        vd = table[n] + (table[n + 1] - table[n]) * (pos - (float)n);
-    }
+    const float vd = table ? lookVd(table, iF) : 0.0f;
 
     // op-amp output, soft-limited at the rails
     float out = v + vd;
@@ -197,6 +175,71 @@ float BossDrive::process(float x)
     // TONE
     tone += aTone * (out - tone);
     return tone * outScale;
+}
+
+// The same circuit as process(), written as one integrated stage: the linear
+// parts (input buffer, gain leg, 51 pF pole) are a few multiply-adds, the
+// diode/DRIVE feedback one table read, then rails, crossover and tone.
+// Specialised per model and per "mixing or not", so the loop has no
+// per-sample mode branches.
+template <bool OD, bool MIX>
+static inline void driveLoop(float* x, int n, float m0, float dm, const float* tab, float inS, float outS,
+                             float li, float a_f, float a_t, float& g, float& l, float& f, float& t)
+{
+    const float k = kT / (2.0f * C_LEG);
+    for (int s = 0; s < n; s++)
+    {
+        const float in = x[s];
+        const float v = in * inS;
+        const float iLeg = (v - g - k * l) * li;
+        g += k * (iLeg + l);
+        l = iLeg;
+        f += a_f * (iLeg - f);
+        // the diodes hold vd within ~+-1.2 V and |v| stays under ~2 V here,
+        // so the 9 V rails of process() are never reached: no clamp needed
+        float o = v + lookVd(tab, f);
+        if (OD)
+        {
+            const float a = o < 0.0f ? -o : o;
+            const float d = a < XOVER_V ? a * a * (1.0f / (2.0f * XOVER_V)) : a - 0.5f * XOVER_V;
+            o = o < 0.0f ? -d : d;
+        }
+        t += a_t * (o - t);
+        if (MIX)
+        {
+            float m = m0 + (float)s * dm;
+            m = m > 1.0f ? 1.0f : m;
+            x[s] = in + (t * outS - in) * m;
+        }
+        else
+            x[s] = t * outS;
+    }
+}
+
+void BossDrive::run(float* x, int n, float m0, float dm)
+{
+    if (!table)
+        return;
+    float g = gl, l = il, f = iF, t = tone;
+    const bool mix = m0 < 1.0f || m0 + (float)n * dm < 1.0f;
+    if (model == kOD1)
+    {
+        if (mix)
+            driveLoop<true, true>(x, n, m0, dm, table, inScale, outScale, legInv, aF, aTone, g, l, f, t);
+        else
+            driveLoop<true, false>(x, n, m0, dm, table, inScale, outScale, legInv, aF, aTone, g, l, f, t);
+    }
+    else
+    {
+        if (mix)
+            driveLoop<false, true>(x, n, m0, dm, table, inScale, outScale, legInv, aF, aTone, g, l, f, t);
+        else
+            driveLoop<false, false>(x, n, m0, dm, table, inScale, outScale, legInv, aF, aTone, g, l, f, t);
+    }
+    gl = g;
+    il = l;
+    iF = f;
+    tone = t;
 }
 
 } // namespace fd

@@ -33,7 +33,9 @@ struct ShermanChip
     void init(float fs);
     void update(); // after knob changes (not per sample)
     void gate(bool on);
-    float tick(float x); // x in volts
+    float tick(float x); // x in volts (one sample of run())
+    void run(float* x, int n); // in place, the engine's path
+    static constexpr int kCtl = 8; // control-rate divider (envelope, glide, coefficients)
 
   private:
     struct Filter
@@ -45,7 +47,8 @@ struct ShermanChip
         float bleed = 0.0f;           // clock feedthrough at the output
         float y = 0.0f;
     };
-    float process(Filter& f, float x);
+    void controlTick();
+    int ctlLeft = 0;
     void coefs(Filter& f, float fc, float damp);
     float modFc(float knob, float depth) const;
 
@@ -59,7 +62,6 @@ struct ShermanChip
     float aAtt = 0.0f, aDec = 0.0f, aRel = 0.0f;
     float damp1 = 1.0f, damp2 = 1.0f;
     float fc1 = 1000.0f, fc2 = 1000.0f;
-    uint32_t fcCount = 0;
     float smF1 = 0.75f, smF2 = 0.7f, aSm = 0.0f;
     bool smInit = false;
     float rectDc = 0.0f, aRdc = 0.0f;

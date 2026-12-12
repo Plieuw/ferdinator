@@ -44,7 +44,6 @@ struct DistChain
     MackieGain mackie; // GAIN stage: Mackie 1202 preamp + GAIN amp, component model
     uint8_t gainLevel = 1;
     OnePole envFollow;
-    OnePole dcBlock;
     float fmPhase = 0.0f;
     float held = 0.0f;
     int holdCount = 0;

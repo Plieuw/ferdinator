@@ -1,5 +1,7 @@
 #include "fd_mackie.h"
 
+#include "fd_dsp.h"
+
 namespace fd
 {
 
@@ -50,7 +52,33 @@ float g40Of(float a)
 //   level 4: TRIM and GAIN both fully up
 const float kTotalGain[5] = { 1.0f, 18.0f, 60.0f, 220.0f, 900.0f };
 const float kGainPot[5] = { 0.75f, 0.75f, 0.75f, 0.9f, 1.0f };
+
+// The preamp has no memory (no capacitors in this model), so per level it is
+// one static transfer curve: tabulated on the log-converter axis, one read
+// per sample replaces the four soft clips. Inputs up to ~2.6 V full range.
+constexpr float X0 = 1e-5f;
+float tables[4][kLogTableSize];
+bool tablesReady = false;
 } // namespace
+
+void MackieGain::buildTables()
+{
+    if (tablesReady)
+        return;
+    for (int level = 1; level <= 4; level++)
+    {
+        MackieGain m;
+        m.current = -1;
+        m.setLevel(level);
+        for (int n = 0; n <= kLogN; n++)
+        {
+            const float x = logTableX(n, X0);
+            tables[level - 1][n] = m.process(x);
+            tables[level - 1][kLogN + 1 + n] = m.process(-x);
+        }
+    }
+    tablesReady = true;
+}
 
 void MackieGain::init()
 {
@@ -79,9 +107,11 @@ void MackieGain::setLevel(int level)
     if (inst < 1.0001f)
         inst = 1.0001f;
     rg = 2.0f * R641 / (inst - 1.0f); // inst = 1 + 2*R641/Rg
+    rgInv = 1.0f / rg;
 
     // U40A output swings to the rails: bring +-VSAT back to about +-0.9.
     out = 0.9f / VSAT;
+    table = tablesReady ? tables[level - 1] : nullptr;
 }
 
 float MackieGain::process(float x)
@@ -89,11 +119,47 @@ float MackieGain::process(float x)
     // "Chip" form of the same signal path: both legs, U11A and U40A in three
     // soft-knee clips; most samples take the linear branch of clipf().
     const float vb1 = x * K_LINE; // unbalanced line: one base moves
-    const float i = vb1 / rg;
+    const float i = vb1 * rgInv;
     const float u7a = clipf(vb1 + i * R641);
     const float u7b = clipf(-i * R641);
     const float y = clipf(K_DIFF * (u7a - u7b)); // U11A
     return clipf(y * g40) * out;                // GAIN -> U40A
+}
+
+template <bool MIX>
+static inline void mackieLoop(float* x, int n, float m0, float dm, const float* tab)
+{
+    for (int s = 0; s < n; s++)
+    {
+        const float in = x[s];
+        const float wet = logTableLookup(tab, in, 1.0f / X0);
+        if (MIX)
+        {
+            float m = m0 + (float)s * dm;
+            m = m > 1.0f ? 1.0f : m;
+            x[s] = in + (wet - in) * m;
+        }
+        else
+            x[s] = wet;
+    }
+}
+
+void MackieGain::run(float* x, int n, float m0, float dm)
+{
+    if (!table) // tables not built: the component path
+    {
+        for (int s = 0; s < n; s++)
+        {
+            float m = m0 + (float)s * dm;
+            m = m > 1.0f ? 1.0f : m;
+            x[s] += (process(x[s]) - x[s]) * m;
+        }
+        return;
+    }
+    if (m0 < 1.0f || m0 + (float)n * dm < 1.0f)
+        mackieLoop<true>(x, n, m0, dm, table);
+    else
+        mackieLoop<false>(x, n, m0, dm, table);
 }
 
 } // namespace fd

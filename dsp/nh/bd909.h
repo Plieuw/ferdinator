@@ -23,6 +23,7 @@ typedef struct {
     float pm_k, pm;    /* cached 2^k_pitch */
     float a_click_hp;  /* C2/R7 differentiator */
     float g_sk, k_sk;  /* Q9 Sallen-Key LP (TPT SVF form) */
+    float sk_inv;      /* 1 / (1 + g (k + g)), the SVF solve without a division */
     float a_nlp;       /* R46/C13 noise LP */
     float a_env2;      /* C12 decay */
     float a_dc;        /* output coupling */
