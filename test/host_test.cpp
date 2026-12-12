@@ -347,6 +347,42 @@ static void testSampleHats()
     CHECK(peakOf(run(e, 4000)) > 0.05f, "synth cymbal fallback");
 }
 
+static void testCrashOnVelocity()
+{
+    // Cymbal track: plain step = ride, accented step at full velocity = crash.
+    auto render = [](bool accent, uint8_t vel) {
+        TestEngine e;
+        e.init();
+        Pattern& p = e.pattern();
+        for (int i = 0; i < kInstrumentCount; i++)
+        {
+            p.tracks[i].euclidOn = 0;
+            clearTrackSteps(p.tracks[i]);
+        }
+        p.tracks[kCymbal].steps[0].flags = (uint8_t)(kStepOn | (accent ? kStepAccent : 0));
+        p.tracks[kCymbal].steps[0].velocity = vel;
+        e.play();
+        return run(e, (int)(kSampleRate * 0.8f));
+    };
+    const Render ride = render(false, 127), soft = render(true, 90), crash = render(true, 127);
+    // The crash sample differs from the ride sample from the first samples on.
+    float diff = 0.0f;
+    for (int i = 0; i < 3000; i++)
+    {
+        diff += fabsf(crash.l[i] - ride.l[i]);
+    }
+    CHECK(diff > 5.0f, "accent at 127 did not switch to the crash (%.2f)", diff);
+    // An accented hit at lower velocity stays a ride (same waveform, other level).
+    float corr = 0.0f, e1 = 0.0f, e2 = 0.0f;
+    for (int i = 0; i < 3000; i++)
+    {
+        corr += soft.l[i] * ride.l[i];
+        e1 += soft.l[i] * soft.l[i];
+        e2 += ride.l[i] * ride.l[i];
+    }
+    CHECK(corr / sqrtf(e1 * e2 + 1e-12f) > 0.95f, "accent at velocity 90 should stay a ride");
+}
+
 static void testPatternValidation()
 {
     Pattern p;
@@ -442,6 +478,7 @@ int main()
     testDeterminism();
     testSherman();
     testSampleHats();
+    testCrashOnVelocity();
     testPatternValidation();
     demo();
     if (failures)

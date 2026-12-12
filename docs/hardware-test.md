@@ -1,4 +1,4 @@
-# Hardware test build — Ferdinator 0.9b
+# Hardware test build — Ferdinator 0.10b
 
 For the **original Polyend Tracker (MK66)** only. This is a stripped base
 firmware: the Tracker application is gone, the device boots straight into the
@@ -26,7 +26,7 @@ That is your way back.
 
 ## Flashing
 
-1. Download `PolyendTracker_FERD_0.9b.ptf` (artifact `ferdinator-firmware` of
+1. Download `PolyendTracker_FERD_0.10b.ptf` (artifact `ferdinator-firmware` of
    the latest green **Build Ferdinator** run, inside a zip).
 2. Copy it to `/Firmware/`.
 3. On the Tracker: **Config > Firmware > Firmware update**, pick the file.
@@ -184,7 +184,14 @@ FILE, PATTERN, PARAMS or screen button 8 returns.
 
 - The 909 ROM samples are built into the firmware; no SD card step needed.
 
-## Known limitations of 0.9b
+## New in 0.10b
+
+- **Crash on velocity**: on the CYMBAL track a step plays the ride, and an
+  accented step whose velocity goes above full (velocity × accent > 127)
+  plays the crash. ALT still forces the crash. Crash steps get the cyan foot
+  in the step grid; on the STEP page the ALT field reads CRASH.
+
+## Known limitations of 0.10b
 
 - Nothing has run on a Tracker yet; built with GCC 10.3 in CI, linked locally
   with GCC 13.

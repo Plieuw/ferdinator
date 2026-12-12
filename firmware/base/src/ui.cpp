@@ -290,7 +290,7 @@ void fieldText(int f, char* name, char* value, float* bar, bool* locked)
         snprintf(value, 16, (tr.steps[cursor].flags & fd::kStepAccent) ? "ON" : "OFF");
         break;
     case kFieldStepAlt:
-        snprintf(name, 16, "ALT SOUND");
+        snprintf(name, 16, selected == fd::kCymbal ? "CRASH" : "ALT SOUND");
         snprintf(value, 16, (tr.steps[cursor].flags & fd::kStepAlt) ? "ON" : "OFF");
         break;
     case kFieldNone: name[0] = 0; break;
@@ -343,6 +343,18 @@ void fieldText(int f, char* name, char* value, float* bar, bool* locked)
             snprintf(name, 16, "?");
         break;
     }
+}
+
+// Cymbal: an accented step above full velocity plays the crash (fd_voices).
+bool crashStep(const fd::Track& tr, int step)
+{
+    if (&tr != &pat().tracks[fd::kCymbal])
+        return false;
+    const fd::Step& s = tr.steps[step];
+    if (!(s.flags & fd::kStepAccent))
+        return false;
+    const int vel = s.velocity != fd::kUseTrack ? s.velocity : tr.velocity;
+    return vel * (1.0f / 127.0f) * (1.0f + tr.accent * 0.005f) > 1.0f;
 }
 
 int ringWindow(int length, int focus, int* shown)
@@ -602,7 +614,7 @@ void drawPanel()
                 by = (int16_t)(y + ch / 2 + 1);
                 break;
             case 3: draw = plays && (s.flags & fd::kStepAccent); c = kAccent; by = (int16_t)(y + 6); break;
-            case 4: draw = plays && (s.flags & fd::kStepAlt); c = kAlt; ay = (int16_t)(y + ch - 8); break;
+            case 4: draw = plays && ((s.flags & fd::kStepAlt) || crashStep(tr, step)); c = kAlt; ay = (int16_t)(y + ch - 8); break;
             case 5: draw = lock; c = kGreen; ax = (int16_t)(x + cw - 7); ay = (int16_t)(y + ch - 7); break;
             }
             if (!draw)

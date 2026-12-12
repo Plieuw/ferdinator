@@ -74,6 +74,9 @@ void defaultParams(int inst, float* p)
 const float kOutGain[kInstrumentCount] = { 0.63f, 0.51f, 0.61f, 1.0f, 0.87f, 1.0f, 1.5f, 0.83f };
 
 // Samples arrive at about full scale.
+// Cymbal: a hit above this velocity (1.0 = 127) plays the crash.
+constexpr float kCrashVelocity = 1.0f;
+
 constexpr float kRomGain = 2.2f; // CAL: with the 909 samples, hats sit a little under the kick
 
 inline float accentOf(const TriggerInfo& t)
@@ -160,18 +163,21 @@ void Kit::trigger(int inst, const TriggerInfo& t)
     }
     case kCymbal:
     {
-        const SampleRom& r = rom[t.alt ? kRomCrash : kRomRide];
+        // Ride by default; the crash on ALT, or when the hit goes above full
+        // velocity, which only an accented step at high velocity can reach.
+        const bool crash = t.alt || t.velocity > kCrashVelocity;
+        const SampleRom& r = rom[crash ? kRomCrash : kRomRide];
         cymFromRom = r.length > 0;
         if (cymFromRom)
         {
-            const float decay = t.alt ? expMap(p[kDecay], 0.4f, 4.0f) : expMap(p[kDecay], 0.3f, 3.0f);
+            const float decay = crash ? expMap(p[kDecay], 0.4f, 4.0f) : expMap(p[kDecay], 0.3f, 3.0f);
             cymRom.start(&r, expMap(p[kTune], 0.75f, 1.3f), decay, p[kTone]);
             gain[inst] = kRomGain * levelOf(t) * (0.75f + 0.25f * acc);
         }
         else
         {
             cym909_set(&cym, p[kTune], p[kDecay], p[kTone], 1.0f);
-            if (t.alt)
+            if (crash)
                 cym909_trigger_crash(&cym, acc);
             else
                 cym909_trigger_ride(&cym, acc);
