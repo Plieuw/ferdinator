@@ -22,11 +22,11 @@ $(OUT)/bench.elf: $(SRCS) $(CSRCS) m4.ld ../out/fd_rom909.cpp $(wildcard $(DSP)/
 	  -c $$f -o $(OUT)/$$(basename $$f .cpp).o || exit 1; done
 	cd $(OUT) && for f in $(abspath $(CSRCS)); do $(ARM)gcc $(CPU) $(FLAGS) -I$(abspath $(DSP)) -std=c99 -c $$f -o c_$$(basename $$f .c).o || exit 1; done
 	$(ARM)g++ $(CPU) --specs=rdimon.specs -T m4.ld -nostartfiles $(OUT)/*.o -Wl,--gc-sections -lrdimon -o $@ \
-	  $$($(ARM)gcc $(CPU) --specs=rdimon.specs -print-file-name=rdimon-crt0.o) \
+	  \
 	  $$($(ARM)gcc $(CPU) -print-file-name=crti.o) $$($(ARM)gcc $(CPU) -print-file-name=crtn.o)
 
 run: $(OUT)/bench.elf
-	timeout 600 qemu-system-arm -M mps2-an386 -nographic -icount shift=0 \
+	timeout 120 qemu-system-arm -M mps2-an386 -nographic -icount shift=0 \
 	  -semihosting-config enable=on,target=native -kernel $< 
 
 clean:
@@ -42,8 +42,8 @@ cycles: $(OUT)/bench.elf
 	@for c in $(CASES); do \
 	  $(ARM)g++ $(CPU) $(FLAGS) -std=gnu++20 -fno-rtti -fno-exceptions -I$(DSP) -DCASE=$$c -DBLOCKS=$(BLOCKS) -c cyc.cpp -o $(OUT)/cyc.o.tmp && \
 	  $(ARM)g++ $(CPU) --specs=rdimon.specs -T m4.ld -nostartfiles $$(ls $(OUT)/*.o | grep -v bench.o) $(OUT)/cyc.o.tmp -Wl,--gc-sections -lrdimon -o $(OUT)/cyc$$c.elf \
-	    $$($(ARM)gcc $(CPU) --specs=rdimon.specs -print-file-name=rdimon-crt0.o) $$($(ARM)gcc $(CPU) -print-file-name=crti.o) $$($(ARM)gcc $(CPU) -print-file-name=crtn.o) && \
-	  timeout 900 qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
+	    $$($(ARM)gcc $(CPU) -print-file-name=crti.o) $$($(ARM)gcc $(CPU) -print-file-name=crtn.o) && \
+	  timeout 300 qemu-system-arm -M mps2-an386 -nographic -semihosting-config enable=on,target=native \
 	    -d in_asm,exec,nochain -D $(OUT)/trace$$c.log -kernel $(OUT)/cyc$$c.elf >/dev/null && \
 	  ARM=$(ARM) python3 cycles.py $(OUT)/trace$$c.log $(OUT)/cyc$$c.elf $$(( $(BLOCKS) * 128 )) "case $$c" && rm -f $(OUT)/trace$$c.log || exit 1; \
 	done
