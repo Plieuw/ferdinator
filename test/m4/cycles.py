@@ -42,26 +42,33 @@ syms = subprocess.run([ARM + 'nm', elf], capture_output=True, text=True).stdout
 addr = {l.split()[2]: int(l.split()[0], 16) & ~1 for l in syms.splitlines() if len(l.split()) == 3}
 mstart, mstop = addr['fd_mark_start'], addr['fd_mark_stop']
 
-size = {}
+size = {}      # TB start -> bytes (QEMU without a disassembler: OBJD-T hex)
+tbaddrs = {}   # TB start -> instruction addresses (QEMU with a disassembler)
 pending = None
 counts = Counter()
 on = False
-divs = 0
 with open(trace, errors='replace') as f:
     for ln in f:
         if ln.startswith('IN:'):
             pending = 'pc'
             continue
-        if pending == 'pc':
+        if pending in ('pc', 'body'):
             m = re.match(r'0x([0-9a-f]+):', ln)
             if m:
-                tbpc = int(m.group(1), 16)
-                size[tbpc] = 0
-                pending = 'bytes'
-            continue
-        if pending == 'bytes':
-            if ln.startswith('OBJD-T:'):
+                a = int(m.group(1), 16)
+                if pending == 'pc':
+                    tbpc = a
+                    size[tbpc] = 0
+                    tbaddrs[tbpc] = []
+                    pending = 'body'
+                tbaddrs[tbpc].append(a)
+                continue
+            if pending == 'body' and ln.startswith('OBJD-T:'):
                 size[tbpc] += len(ln.split(':', 1)[1].strip()) // 2
+                continue
+            if pending == 'body' and ln.strip() == '':
+                pending = None
+            if pending == 'body' and not ln.startswith('Trace'):
                 continue
             pending = None
         if ln.startswith('Trace'):
@@ -74,12 +81,17 @@ with open(trace, errors='replace') as f:
                 counts[pc] += 1
 
 def tbcost(pc):
-    end = pc + size.get(pc, 2)
-    c, n, p = 2, 0, pc
-    while p < end:
-        if p in ins:
-            c += cost(*ins[p]); n += 1
-        p += 2
+    c, n = 2, 0
+    if size.get(pc, 0) > 0:
+        end, p = pc + size[pc], pc
+        while p < end:
+            if p in ins:
+                c += cost(*ins[p]); n += 1
+            p += 2
+    else:
+        for p in tbaddrs.get(pc, [pc]):
+            if p in ins:
+                c += cost(*ins[p]); n += 1
     return c, n
 
 cyc = ins_n = 0
